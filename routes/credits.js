@@ -12,6 +12,7 @@
  */
 
 const express      = require('express');
+const crypto       = require('crypto');
 const router       = express.Router();
 const authenticate = require('../middleware/authenticate');
 const db           = require('../config/firebase');
@@ -31,9 +32,28 @@ async function getUserDoc(userId) {
 // POST /credits/add
 // Ajouter des crédits (bonus pub, bonus quotidien, etc.)
 // ─────────────────────────────────────────────────────────────
-router.post('/add', authenticate, async (req, res) => {
+/* FIX sécurité (pentest v11 — CRITIQUE) : /credits/add ne peut plus accorder un
+   montant choisi par le client (auto-crédit illimité). Opération réservée à
+   l'administrateur : x-admin-key == ADMIN_KEY (échec fermé) + uid explicite.
+   Tout crédit utilisateur légitime passe par les packs (ledger) ou /adjust. */
+function requireAdminKeyCredits(req, res, next) {
+  const expected = String(process.env.ADMIN_KEY || '').trim();
+  const provided = String(req.headers['x-admin-key'] || '').trim();
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (!expected || !provided || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    logger.warn('[Credits] /credits/add refusé (clé admin requise)', { ip: req.ip });
+    return res.status(401).json({ error: 'Clé admin requise.', code: 'ADMIN_KEY_REQUIRED' });
+  }
+  return next();
+}
+
+router.post('/add', requireAdminKeyCredits, async (req, res) => {
   const { amount } = req.body;
-  const uid = req.user.uid;
+  const uid = String((req.body && req.body.uid) || (req.user && req.user.uid) || '').trim();
+  if (!uid) {
+    return res.status(400).json({ error: 'uid requis pour un ajout par administrateur.', code: 'MISSING_UID' });
+  }
 
   if (!amount || typeof amount !== 'number' || amount <= 0 || !Number.isInteger(amount)) {
     return res.status(400).json({

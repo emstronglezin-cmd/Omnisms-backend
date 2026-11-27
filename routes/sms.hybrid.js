@@ -25,6 +25,7 @@
 const express = require('express');
 const router  = express.Router();
 
+const crypto = require('crypto');
 const { handleHybridSms } = require('../services/hybridSms');
 const { handleSMS }       = require('../services/smsHandler');   // handler existant (fallback)
 const { sendSMS }         = require('../services/smsProvider');
@@ -96,7 +97,30 @@ async function replyToSender(phone, replyText) {
  * Réponse HTTP : toujours 200 immédiatement.
  * L'envoi de la réponse SMS est asynchrone (setImmediate).
  */
+/* FIX sécurité (pentest v11 — ÉLEVÉ) : ce webhook acceptait de FAUX SMS de
+   n'importe qui (commandes, invitations, réponses SMS payées par la passerelle).
+   Quand SMS_GATEWAY_WEBHOOK_SECRET est configuré, la requête doit être signée
+   (HMAC-SHA256 du corps brut, en-tête x-signature) — strict, sans transition :
+   c'est une route auxiliaire, le flux principal reste sur sms-gateway/inbound. */
+function hybridWebhookAuthorized(req) {
+  const secret = String(process.env.SMS_GATEWAY_WEBHOOK_SECRET || '').trim();
+  if (!secret) return true; // compat : permissif sans secret (risque documenté)
+  const sig = String(req.headers['x-signature'] || req.headers['x-gateway-signature'] || '')
+    .trim().toLowerCase().replace(/^sha256=/, '');
+  if (!sig) return false; // strict : secret configuré → signature obligatoire
+  const expected = crypto.createHmac('sha256', secret)
+    .update(req.rawBody || JSON.stringify(req.body || {}))
+    .digest('hex');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 router.post('/incoming', async (req, res) => {
+  if (!hybridWebhookAuthorized(req)) {
+    logger.warn('[HybridRoute] Requête non signée rejetée', { ip: req.ip });
+    return res.status(401).json({ error: 'Signature invalide.', code: 'INVALID_SIGNATURE' });
+  }
   // ── Répondre 200 immédiatement pour éviter le retry webhook ─
   res.status(200).json({ received: true });
 
@@ -109,10 +133,8 @@ router.post('/incoming', async (req, res) => {
       const extracted = extractPhoneAndMessage(req.body);
 
       if (!extracted) {
-        logger.warn('[HybridRoute] Payload invalide — impossible d\'extraire phone/message', {
-          body: JSON.stringify(req.body).slice(0, 200),
-          ip,
-        });
+        // Hygiène des logs : JAMAIS de contenu de message dans les journaux
+        logger.warn('[HybridRoute] Payload invalide — champs phone/message absents', { ip });
         return;
       }
 
@@ -125,9 +147,10 @@ router.post('/incoming', async (req, res) => {
         return;
       }
 
+      // Hygiène des logs : longueur seulement, jamais le contenu
       logger.info('[HybridRoute] SMS entrant', {
-        from,
-        preview: (message || '').slice(0, 50),
+        from: from ? String(from).replace(/\d{4}$/, '****') : null,
+        textLength: (message || '').length,
         ip,
       });
 

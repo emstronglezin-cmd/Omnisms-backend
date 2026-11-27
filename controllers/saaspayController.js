@@ -16,6 +16,7 @@
  */
 
 const saaspay    = require('../services/saaspay');
+const jwt        = require('jsonwebtoken');
 const { logger } = require('../middleware/logger');
 
 /* ═══════════════════════════════════════════════════════════════
@@ -834,6 +835,20 @@ async function getUserPremiumStatus(req, res) {
     return res.status(400).json({ success: false, error: 'userId requis.', code: 'MISSING_USER_ID' });
   }
 
+  /* FIX sécurité (pentest v11 — MOYEN) : l'endpoint était anonyme et renvoyait la
+     référence financière (transactionId) de n'importe quel compte. Le statut
+     premium reste consultable ; transactionId n'est visible que du titulaire
+     (JWT valide correspondant). */
+  let callerUid = null;
+  const authHeader = req.headers.authorization || '';
+  if (authHeader) {
+    try {
+      const tok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+      const decoded = jwt.verify(tok, String(process.env.JWT_SECRET || ''), { algorithms: ['HS256'] });
+      callerUid = decoded.uid || decoded.userId || decoded.sub || null;
+    } catch (_) { callerUid = null; }
+  }
+
   try {
     const db   = require('../config/firebase');
     const snap = await db.collection('users').doc(userId).get();
@@ -854,7 +869,7 @@ async function getUserPremiumStatus(req, res) {
       isSubscribed   : premium,
       subscribedAt   : user.subscribedAt   || null,
       paymentMethod  : user.paymentMethod  || null,
-      transactionId  : user.transactionId  || null,
+      transactionId  : callerUid && callerUid === userId ? (user.transactionId || null) : null,
       source         : 'firestore',
     });
 

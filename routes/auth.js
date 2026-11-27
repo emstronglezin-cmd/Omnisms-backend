@@ -473,7 +473,7 @@ router.post(
           message: 'Vérifie ton numéro de téléphone pour activer ton compte.',
           requiresVerification: true,
           pendingToken: signPendingVerificationToken(user.id, user.phone || null),
-          phone: user.phone ? String(user.phone).replace(/d{4}$/, '****') : null,
+          phone: user.phone ? String(user.phone).replace(/\d{4}$/, '****') : null,
           needsPhone: !user.phone,
           user: {
             id           : user.id,

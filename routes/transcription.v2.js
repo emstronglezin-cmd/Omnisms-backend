@@ -341,8 +341,9 @@ router.get('/:id', firebaseAuth, async (req, res) => {
 
     const data = snap.data();
 
-    // Vérification propriétaire
-    if (data.userId && data.userId !== uid) {
+    // FIX sécurité (pentest v11 — FAIBLE) : les documents sans propriétaire
+    // (orphelins) ne sont plus lisibles par un tiers authentifié.
+    if (!data.userId || data.userId !== uid) {
       return res.status(403).json({ error: 'Accès refusé.', code: 'FORBIDDEN' });
     }
 

@@ -12,6 +12,7 @@ const db           = require('../config/firebase');
 const authenticate = require('../middleware/authenticate');
 const { logger }   = require('../middleware/logger');
 const { withAvatarFields } = require('../services/profileSerializer');
+const { normalizePhone } = require('../services/phoneNormalizer');
 
 // ── POST /users/link — associer phone / publicId ─────────────
 router.post('/link', authenticate, async (req, res) => {
@@ -19,6 +20,27 @@ router.post('/link', authenticate, async (req, res) => {
 
   if (!phone && !publicId) {
     return res.status(400).json({ error: 'phone ou publicId requis.', code: 'MISSING_FIELDS' });
+  }
+
+  /* FIX sécurité (pentest v11 — ÉLEVÉ) : le numéro revendiqué était stocké brut,
+     sans validation ni unicité — un compte pouvait se attribuer le numéro d'un
+     autre (détournement du routage par téléphone). Normalisation E.164 +
+     validation + unicité (comptes supprimés ignorés). */
+  let e164 = null;
+  if (phone) {
+    const raw = String(phone).trim();
+    if (!/^\+?[0-9\s\-().]{7,20}$/.test(raw)) {
+      return res.status(400).json({ error: 'Numéro de téléphone invalide.', code: 'INVALID_PHONE' });
+    }
+    e164 = normalizePhone(raw) || raw;
+    if (!/^\+\d{8,15}$/.test(e164)) {
+      return res.status(400).json({ error: 'Numéro de téléphone invalide.', code: 'INVALID_PHONE' });
+    }
+    const taken = await db.collection('users').where('phone', '==', e164).limit(2).get();
+    const conflict = (taken.docs || []).find((d) => d.id !== req.user.uid && !((d.data() || {}).deleted));
+    if (conflict) {
+      return res.status(409).json({ error: 'Ce numéro est déjà associé à un autre compte.', code: 'PHONE_ALREADY_USED' });
+    }
   }
 
   try {
@@ -31,8 +53,8 @@ router.post('/link', authenticate, async (req, res) => {
       // Créer l'utilisateur s'il n'existe pas (premier accès)
       const newUser = {
         uid      : req.user.uid,
-        phone    : phone  || null,
-        publicId : publicId || null,
+        phone    : e164 || null,
+        publicId : publicId ? String(publicId).trim().slice(0, 64) : null,
         channel  : 'online',
         lastSeen : now,
         createdAt: now,
@@ -43,8 +65,8 @@ router.post('/link', authenticate, async (req, res) => {
     }
 
     const updates = { lastSeen: now, updatedAt: now, channel: 'online' };
-    if (phone)    updates.phone    = phone;
-    if (publicId) updates.publicId = publicId;
+    if (e164)     updates.phone    = e164;
+    if (publicId) updates.publicId = String(publicId).trim().slice(0, 64);
 
     await ref.update(updates);
 

@@ -14,12 +14,19 @@
 const express = require('express');
 const router = express.Router();
 const androidGW = require('../services/androidGateway');
+const crypto = require('crypto');
 const { logger } = require('../middleware/logger');
 
+/* FIX sécurité (pentest v11 — ÉLEVÉ) : FAIL-CLOSED. Sans ADMIN_KEY configurée,
+   l'administration des appareils passerelle était OUVERTE (n'importe qui pouvait
+   enregistrer un appareil et lire les SMS en attente via /claim). */
 function adminAuthorized(req) {
-  const key = String(process.env.ADMIN_KEY || '');
-  if (!key) return true; // compat : sans ADMIN_KEY, comportement historique
-  return String(req.headers['x-admin-key'] || '') === key;
+  const expected = String(process.env.ADMIN_KEY || '').trim();
+  if (!expected) return false; // échec fermé : poser ADMIN_KEY pour administrer
+  const provided = String(req.headers['x-admin-key'] || '').trim();
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function adminGuard(req, res, next) {

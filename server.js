@@ -20,6 +20,7 @@ require('dotenv').config({
 const express = require('express');
 const http    = require('http');
 const path    = require('path');
+const crypto  = require('crypto');
 
 const {
   helmetMiddleware,
@@ -48,6 +49,13 @@ const PORT   = parseInt(process.env.PORT, 10) || 5000;
 ──────────────────────────────────────────────────────────── */
 const paymentEnv = require('./config/paymentEnv');
 const paymentConfigLegacy = paymentEnv.normalizePaymentEnv({ logger: require('./middleware/logger').logger });
+
+/* Comparaison en temps constant pour les clés/tokens (pentest v11) */
+function timingSafeEq(aStr, bStr) {
+  const a = Buffer.from(String(aStr == null ? '' : aStr));
+  const b = Buffer.from(String(bStr == null ? '' : bStr));
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 app.set('trust proxy', 1);
 
@@ -260,8 +268,13 @@ app.get('/readyz', async (_req, res) => {
 });
 
 app.get('/metrics', (req, res) => {
-  const token = process.env.METRICS_TOKEN || '';
-  if (token && String(req.headers['x-metrics-token'] || '') !== token) {
+  /* FIX sécurité (pentest v11 — MOYEN) : télémétrie opérationnelle plus publique.
+     Sans METRICS_TOKEN → 403 ; avec METRICS_TOKEN → comparaison temps constant. */
+  const token = String(process.env.METRICS_TOKEN || '').trim();
+  if (!token) {
+    return res.status(403).json({ error: 'METRICS_TOKEN non configuré — métriques désactivées.', code: 'METRICS_DISABLED' });
+  }
+  if (!timingSafeEq(req.headers['x-metrics-token'], token)) {
     return res.status(401).json({ error: 'Token métriques requis.' });
   }
   try {
@@ -392,11 +405,19 @@ app.get('/api/status', (_req, res) => {
 
 /* ── Diagnostic endpoint (env var audit, no secret values) ── */
 app.get('/api/diag', (req, res) => {
-  // Protection : si ADMIN_KEY est configurée, exiger l'en-tête x-admin-key
-  // (compatibilité : sans ADMIN_KEY, comportement historique conservé).
-  const _adminKey = String(process.env.ADMIN_KEY || '');
-  if (_adminKey && String(req.headers['x-admin-key'] || '') !== _adminKey) {
-    return res.status(401).json({ error: 'Admin key requise.', code: 'ADMIN_KEY_REQUIRED' });
+  /* FIX sécurité (pentest v11 — MOYEN) : l'audit des variables d'environnement
+     (présence, longueurs, préfixes de secrets, état Redis/SMS) n'est plus public.
+     Sans ADMIN_KEY configurée → information minimale uniquement ; avec ADMIN_KEY,
+     l'en-tête x-admin-key valide (comparaison temps constant) est obligatoire. */
+  const _adminKey = String(process.env.ADMIN_KEY || '').trim();
+  const _authorized = _adminKey ? timingSafeEq(req.headers['x-admin-key'], _adminKey) : false;
+  if (!_authorized) {
+    return res.status(_adminKey ? 401 : 200).json({
+      version: '4.0.0',
+      time   : new Date().toISOString(),
+      adminKeyConfigured: !!_adminKey,
+      hint   : 'Audit de configuration protégé — définir ADMIN_KEY sur Render et l\'en-tête x-admin-key.',
+    });
   }
   // List of all env vars the app uses — report presence/absence without values
   const EXPECTED_VARS = [
@@ -450,7 +471,8 @@ app.get('/api/diag', (req, res) => {
 /* ── Direct SMS test (admin key required) — fournisseur actif ── */
 app.post('/api/diag/sms-test', async (req, res) => {
   const adminKey = req.headers['x-admin-key'] || req.body?.adminKey;
-  if (!process.env.ADMIN_KEY || adminKey !== process.env.ADMIN_KEY) {
+  const expectedKey = String(process.env.ADMIN_KEY || '').trim();
+  if (!expectedKey || !timingSafeEq(adminKey, expectedKey)) {
     return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
   }
   const to   = req.body?.to   || '+22670000001';

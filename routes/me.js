@@ -59,7 +59,19 @@ router.put('/profile', auth, async (req, res) => {
     const updates = { updatedAt: new Date().toISOString() };
 
     if (name  !== undefined && name  !== null) updates.name  = String(name).trim();
-    if (email !== undefined && email !== null) updates.email = String(email).toLowerCase().trim();
+    if (email !== undefined && email !== null) {
+      // FIX sécurité (pentest v11 — MOYEN) : l'email n'était pas vérifié unique —
+      // deux comptes pouvaient partager un email (ambiguïté de login par email).
+      const newEmail = String(email).toLowerCase().trim();
+      if (newEmail) {
+        const existing = await db.collection('users').where('email', '==', newEmail).limit(2).get();
+        const conflict = (existing.docs || []).find((d) => d.id !== uid && !((d.data() || {}).deleted));
+        if (conflict) {
+          return res.status(409).json({ error: 'Cette adresse email est déjà utilisée.', code: 'EMAIL_ALREADY_USED' });
+        }
+        updates.email = newEmail;
+      }
+    }
     if (phone !== undefined && phone !== null) {
       // Stocker en format E.164 canonique pour des recherches cohérentes
       const rawPhone  = String(phone).trim();

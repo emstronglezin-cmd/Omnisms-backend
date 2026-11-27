@@ -81,6 +81,10 @@ function stubCoreOnce() {
 (async () => {
   const phase = process.argv[2];
   const out = {};
+  // Pentest v11 : l'administration passerelle est désormais FAIL-CLOSED —
+  // chaque phase qui enregistre un appareil fournit la clé admin.
+  process.env.ADMIN_KEY = 'adm-key-1';
+  const AK = { 'x-admin-key': 'adm-key-1' };
 
   /* ── Administration : register protégé par ADMIN_KEY ── */
   if (phase === 'admin-key') {
@@ -108,13 +112,13 @@ function stubCoreOnce() {
   /* ── Auth appareil + flux complet claim/résultat ── */
   if (phase === 'flow') {
     const db = await boot();
-    const mk = async (name) => (await req('5078', 'POST', '/api/gateway/register', { name })).body;
+    const mk = async (name) => (await req('5078', 'POST', '/api/gateway/register', { name }, AK)).body;
     const A = await mk('A');
     const B = await mk('B');
     out.claimNoAuth = (await req('5078', 'POST', '/api/gateway/claim', { limit: 5 })).status;
     out.claimBadToken = (await req('5078', 'POST', '/api/gateway/claim', { limit: 5 }, { 'x-gateway-device': A.deviceId, 'x-gateway-token': 'f'.repeat(64) })).status;
-    // révocation de B (ADMIN_KEY non configurée ici → guard ouvert)
-    await req('5078', 'POST', `/api/gateway/devices/${B.deviceId}/revoke`, {});
+    // révocation de B (clé admin — fail-closed depuis le pentest v11)
+    await req('5078', 'POST', `/api/gateway/devices/${B.deviceId}/revoke`, {}, AK);
     const BH = { 'x-gateway-device': B.deviceId, 'x-gateway-token': B.token };
     out.revokedDeviceClaim = (await req('5078', 'POST', '/api/gateway/claim', { limit: 5 }, BH)).status;
 
@@ -151,7 +155,7 @@ function stubCoreOnce() {
   /* ── Échec → retries bornés → échec définitif ── */
   if (phase === 'retry') {
     const db = await boot();
-    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' })).body;
+    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' }, AK)).body;
     const AH = { 'x-gateway-device': A.deviceId, 'x-gateway-token': A.token };
     process.env.OFFLINE_SMS_PROVIDER = 'android_gateway';
     const agw = require(path.join(ROOT, 'services', 'androidGateway'));
@@ -177,7 +181,7 @@ function stubCoreOnce() {
   /* ── Tâche abandonnée (stale) → reprise automatique ── */
   if (phase === 'stale') {
     const db = await boot();
-    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' })).body;
+    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' }, AK)).body;
     const AH = { 'x-gateway-device': A.deviceId, 'x-gateway-token': A.token };
     process.env.OFFLINE_SMS_PROVIDER = 'android_gateway';
     const agw = require(path.join(ROOT, 'services', 'androidGateway'));
@@ -194,7 +198,7 @@ function stubCoreOnce() {
   /* ── Intégration transport : selectTransport + inline SANS Redis ── */
   if (phase === 'transport') {
     const db = await boot();
-    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' })).body;
+    const A = (await req('5078', 'POST', '/api/gateway/register', { name: 'A' }, AK)).body;
     fs.writeFileSync('/tmp/omnisms-gw-device.json', JSON.stringify({ headers: { 'x-gateway-device': A.deviceId, 'x-gateway-token': A.token } }));
     process.env.OFFLINE_SMS_PROVIDER = 'android_gateway';
     const { selectTransport, enqueueSmsJob } = require(path.join(ROOT, 'services', 'smsQueueWorker'));

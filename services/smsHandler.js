@@ -66,7 +66,8 @@ async function handleSMS(phone, rawMessage, ip = '0.0.0.0') {
   const msg        = rawMessage.trim();
   const msgUpper   = msg.toUpperCase();
 
-  logger.info('SMS entrant', { from: normalized, preview: msg.substring(0, 40) });
+  // Hygiène des logs : longueur seulement, jamais le contenu du message
+  logger.info('SMS entrant', { from: normalized ? String(normalized).replace(/\d{4}$/, '****') : null, textLength: msg.length });
 
   // ── S'assurer que l'utilisateur existe dans Firestore ────────
   let user = await UserSms.getOrCreate(normalized);

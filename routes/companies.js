@@ -23,7 +23,16 @@ router.post('/create', authenticate, async (req, res) => {
 });
 
 // Verify a company (Admin only)
-router.post('/verify/:id', authenticate, async (req, res) => {
+/* FIX sécurité (pentest v11) : marquer une société « vérifiée » est une
+   décision de plateforme — réservée à l'administrateur (x-admin-key). */
+router.post('/verify/:id', (req, res, next) => {
+  const expected = String(process.env.ADMIN_KEY || '').trim();
+  const provided = String(req.headers['x-admin-key'] || '').trim();
+  if (!expected || !provided || provided !== expected) {
+    return res.status(401).json({ error: 'Clé admin requise.', code: 'ADMIN_KEY_REQUIRED' });
+  }
+  return next();
+}, async (req, res) => {
   const { id } = req.params;
 
   try {

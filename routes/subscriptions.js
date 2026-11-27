@@ -34,12 +34,11 @@ router.get('/status/:phone', async (req, res) => {
     }
 
     const user = snap.docs[0].data();
+    /* FIX sécurité (pentest v11 — MOYEN) : crédits, date d'activation et canal
+       ne sont plus exposés publiquement par téléphone. */
     return res.status(200).json({
-      phone              : user.phone,
-      premium            : user.premium || false,
-      credits            : user.credits || 0,
-      premiumActivatedAt : user.premiumActivatedAt || null,
-      activationChannel  : user.activationChannel || null,
+      phone   : user.phone,
+      premium : user.premium || false,
     });
   } catch (err) {
     logger.error('Erreur /subscriptions/status', { error: err.message });
