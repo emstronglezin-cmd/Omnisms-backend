@@ -343,6 +343,11 @@ async function redeemLoginExchange(code) {
   const snap = await db.collection('users').doc(userId).get();
   if (!snap.exists) return null;
   const data = snap.data();
+  // Compte SUPPRIMÉ : aucun login Google possible
+  if (data.deleted === true) {
+    logger.warn('[GoogleOAuth] Login refusé — compte supprimé', { userId: String(userId).slice(0, 10) });
+    return null;
+  }
   const token = signToken({
     uid  : userId,
     email: data.email || data.phone,

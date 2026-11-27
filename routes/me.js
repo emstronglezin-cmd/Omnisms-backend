@@ -147,8 +147,20 @@ router.delete('/', auth, async (req, res) => {
 
   try {
     const now = new Date().toISOString();
+    // Même nettoyage que POST /api/account/delete (fichiers audio, anonymisation,
+    // conversations externes, tokens FCM, adRevenues, otp_codes) — idempotent.
+    const accountCleanup = require('../services/accountCleanup');
+    let phones = [];
+    try {
+      const before = await db.collection('users').doc(uid).get();
+      if (before && before.exists) {
+        const d = before.data() || {};
+        phones = [...new Set([d.phone, d.phoneRaw].filter(Boolean))];
+      }
+    } catch (_) {}
+    await accountCleanup.cleanupAssociatedData(uid, { phones });
 
-    // Soft-delete: mark account as deleted, keep data for potential recovery
+    // Soft-delete + scrub PII étendu
     await db.collection('users').doc(uid).set({
       deleted     : true,
       deletedAt   : now,
@@ -156,9 +168,14 @@ router.delete('/', auth, async (req, res) => {
       // Anonymise les données sensibles
       email       : `deleted_${uid}@omnisms.deleted`,
       phone       : null,
+      phoneRaw    : null,
+      password    : null,
       name        : 'Compte supprimé',
       username    : `deleted_${uid.slice(-8)}`,
       avatar      : null,
+      bio         : null,
+      fcmTokens   : [],
+      smsFallbackEnabled: null,
     }, { merge: true });
 
     logger.info('[Me] Account deleted (soft)', { uid });

@@ -124,24 +124,42 @@ router.post('/delete', auth, async (req, res) => {
   if (!uid) return res.status(401).json({ error: 'Authentification requise.', code: 'UNAUTHENTICATED' });
   try {
     const now = new Date().toISOString();
-    // Scrub PII (même modèle que DELETE /me, étendu : bio + fcmTokens)
+    const accountCleanup = require('../services/accountCleanup');
+    // Téléphones AVANT scrub (docs otp_codes hashés par numéro)
+    let phones = [];
+    try {
+      const before = await db.collection('users').doc(uid).get();
+      if (before && before.exists) {
+        const d = before.data() || {};
+        phones = [...new Set([d.phone, d.phoneRaw].filter(Boolean))];
+      }
+    } catch (_) {}
+    // Nettoyage des données associées (idempotent, best-effort) :
+    // fichiers audio supprimés du disque, identité anonymisée dans messages
+    // et groupes, conversations externes, tokens FCM, adRevenues, otp_codes.
+    const cleanup = await accountCleanup.cleanupAssociatedData(uid, { phones });
+    // Scrub PII du doc users (étendu : phoneRaw, password, préférences)
     await db.collection('users').doc(uid).set({
       deleted: true,
       deletedAt: now,
       updatedAt: now,
       email: `deleted_${uid}@omnisms.deleted`,
       phone: null,
+      phoneRaw: null,
+      password: null, // toute nouvelle authentification par mot de passe devient impossible
       name: 'Compte supprimé',
       username: `deleted_${String(uid).slice(-8)}`,
       avatar: null,
       bio: null,
       fcmTokens: [],
+      smsFallbackEnabled: null,
       purgeDueAt: new Date(Date.now() + RETENTION_DAYS * 86400 * 1000).toISOString(),
     }, { merge: true });
 
-    // Audit horodaté (conservé après purge : prouve la suppression)
+    // Audit horodaté (compteurs SANS PII — conservé après purge : preuve)
     await db.collection('account_deletions').doc(uid).set({
       uid, deletedAt: now, source: 'in_app', retentionDays: RETENTION_DAYS, purged: false,
+      cleanup: { anonymizedMessages: cleanup.anonymizedMessages || 0, audioFilesDeleted: cleanup.audioFilesDeleted || 0, deviceTokensDeleted: cleanup.deviceTokensDeleted || 0 },
     }, { merge: true });
 
     // Révocation des sessions Firebase (best-effort)
@@ -150,9 +168,21 @@ router.post('/delete', auth, async (req, res) => {
       if (!admin._stub && admin.auth) await admin.auth().revokeRefreshTokens(uid);
     } catch (_) { /* JWT-only : pas de refresh tokens Firebase */ }
 
-    logger.info('[Account] Compte supprimé (in-app)', { uid });
+    logger.info('[Account] Compte supprimé (in-app)', { uid, cleanup: { messages: cleanup.anonymizedMessages || 0, audio: cleanup.audioFilesDeleted || 0 } });
     return res.status(200).json({
       success: true,
+      cleanup: {
+        anonymizedMessages          : cleanup.anonymizedMessages || 0,
+        anonymizedGroupMessages     : cleanup.anonymizedGroupMessages || 0,
+        groupsLeft                  : cleanup.groupsLeft || 0,
+        externalConversationsDeleted: cleanup.externalConversationsDeleted || 0,
+        audioMessagesDeleted        : cleanup.audioMessagesDeleted || 0,
+        transcriptionsDeleted       : cleanup.transcriptionsDeleted || 0,
+        deviceTokensDeleted         : cleanup.deviceTokensDeleted || 0,
+        adRevenuesDeleted           : cleanup.adRevenuesDeleted || 0,
+        otpCodesDeleted             : cleanup.otpCodesDeleted || 0,
+        audioFilesDeleted           : cleanup.audioFilesDeleted || 0,
+      },
       message: `Compte supprimé. Les données résiduelles seront purgées définitivement sous ${RETENTION_DAYS} jours.`,
     });
   } catch (err) {
@@ -180,6 +210,15 @@ router.post('/admin/purge-expired', async (req, res) => {
       return u.deleted && u.deletedAt && String(u.deletedAt) < cutoff;
     });
     let purged = 0;
+    if (expired.length) {
+      // Purge IDEMPOTENTE : re-nettoyage des données associées (au cas où le
+      // nettoyage initial aurait échoué partiellement), puis suppression du
+      // doc users. Jamais d'autres comptes : chaque étape filtre par uid.
+      const accountCleanup = require('../services/accountCleanup');
+      for (const d of expired) {
+        try { await accountCleanup.cleanupAssociatedData(d.id, {}); } catch (_) {}
+      }
+    }
     if (expired.length) {
       try {
         purged = await runBatched(db, expired, (batch, chunk) => {

@@ -430,6 +430,14 @@ router.post(
       const doc  = snap.docs[0];
       const user = { id: doc.id, ...doc.data() };
 
+      // Compte SUPPRIMÉ : aucune nouvelle authentification possible
+      if (user.deleted === true) {
+        return res.status(403).json({
+          error: 'Ce compte a été supprimé.',
+          code : 'ACCOUNT_DELETED',
+        });
+      }
+
       // Les comptes Google n'ont pas de mot de passe hashé
       if (!user.password) {
         return res.status(401).json({
