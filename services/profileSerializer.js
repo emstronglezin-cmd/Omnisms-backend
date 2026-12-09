@@ -32,7 +32,8 @@ function avatarFields(avatar) {
 /** Copie l'objet profil en y fusionnant les champs de photo normalisés. */
 function withAvatarFields(profileObj, avatar) {
   if (!profileObj || typeof profileObj !== 'object') return profileObj;
-  return { ...profileObj, ...avatarFields(avatar !== undefined ? avatar : profileObj.avatar) };
+  const { fcmTokens: _fcmTokens, fcmToken: _fcmToken, ...safeProfile } = profileObj;
+  return { ...safeProfile, ...avatarFields(avatar !== undefined ? avatar : profileObj.avatar) };
 }
 
 module.exports = { avatarFields, withAvatarFields, absolutize };

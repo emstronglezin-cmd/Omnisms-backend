@@ -25,6 +25,9 @@ const server = http.createServer(app);
 (async () => {
  await new Promise(r=>server.listen(0,'127.0.0.1',r)); const root=`http://127.0.0.1:${server.address().port}/api/me`;
  const call = async (method, path, body, user) => { const res=await fetch(root+path,{method,headers:{'content-type':'application/json',...(user?{authorization:user}:{})},...(body?{body:JSON.stringify(body)}:{})}); return {status:res.status,json:await res.json()}; };
+ const { withAvatarFields } = require('../services/profileSerializer');
+ assert.equal(withAvatarFields({fcmTokens:['private'],fcmToken:'private'}).fcmTokens, undefined);
+ assert.equal(withAvatarFields({fcmTokens:['private'],fcmToken:'private'}).fcmToken, undefined);
  const token='test-token-0123456789abcdef', hash=crypto.createHash('sha256').update(token).digest('hex');
  data.set('users/u1',{displayName:'test'}); data.set('users/u2',{});
  assert.equal((await call('POST','/push-token',{fcmToken:token,platform:'android'})).status,401);
