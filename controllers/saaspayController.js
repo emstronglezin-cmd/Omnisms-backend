@@ -26,16 +26,16 @@ const processedCheckouts = new Set();   // checkoutId déjà activés
 const processingPayments = new Set();   // en cours (anti-concurrent)
 
 async function isAlreadyProcessed(checkoutId) {
-  if (processedCheckouts.has(checkoutId)) return true;
   try {
-    const db   = require('../config/firebase');
-    const snap = await db.collection('leekpay_payments').doc(checkoutId).get();
-    if (snap.exists && snap.data()?.premiumActivated === true) {
-      processedCheckouts.add(checkoutId);
-      return true;
-    }
-  } catch (_) {}
-  return false;
+    const db = require('../config/firebase');
+    const intent = await db.collection('payment_intents').doc(checkoutId).get();
+    if (intent.exists && intent.data()?.processed === true) { processedCheckouts.add(checkoutId); return true; }
+    const old = await db.collection('leekpay_payments').doc(checkoutId).get();
+    if (old.exists && old.data()?.premiumActivated === true) { processedCheckouts.add(checkoutId); return true; }
+  } catch (err) {
+    logger.warn('[PAYMENT] Vérification anti-replay indisponible', { error: err.message });
+  }
+  return processedCheckouts.has(checkoutId);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -62,39 +62,8 @@ async function isPremiumUser(userId) {
   } catch { return false; }
 }
 
-async function activatePremiumFirestore(userId, { checkoutId, transactionId, amount, currency, paymentMethod, paidAt }) {
-  const now = new Date().toISOString();
-  try {
-    const db = require('../config/firebase');
-
-    await db.collection('users').doc(userId).set({
-      isSubscribed    : true,
-      premium         : true,
-      subscribedAt    : paidAt || now,
-      paymentMethod   : 'leekpay',
-      paymentProvider : 'leekpay',
-      transactionId   : transactionId || checkoutId,
-      checkoutId,
-      updatedAt       : now,
-    }, { merge: true });
-
-    await db.collection('subscriptions').add({
-      userId,
-      isSubscribed  : true,
-      subscribedAt  : paidAt || now,
-      paymentMethod : 'leekpay',
-      transactionId : transactionId || checkoutId,
-      checkoutId,
-      amount        : amount   || saaspay.PREMIUM_AMOUNT,
-      currency      : currency || saaspay.PREMIUM_CURRENCY,
-      app           : 'OmniSMS',
-      createdAt     : now,
-    });
-
-    logger.info('[PAYMENT_PREMIUM] Premium activé', { userId, checkoutId, transactionId, amount: amount || saaspay.PREMIUM_AMOUNT, currency: currency || saaspay.PREMIUM_CURRENCY });
-  } catch (err) {
-    logger.error('[PAYMENT_ERROR] Erreur activation premium Firestore', { userId, checkoutId, error: err.message });
-  }
+async function activatePremiumFirestore(userId, details) {
+  return require('../services/paymentActivation').activate({ userId, ...details });
 }
 
 function generateOrderId() {
@@ -164,7 +133,7 @@ async function pollCheckoutStatus(checkoutId, userId, orderId, maxAttempts = 10,
    POST /api/payment/leekpay
 ══════════════════════════════════════════════════════════════════ */
 async function createPayment(req, res) {
-  const { userId, amount, currency, phone, email, name } = req.body || {};
+  const { userId, amount, currency, offerId = 'premium', phone, email, name } = req.body || {};
 
   if (!userId || typeof userId !== 'string' || userId.trim().length < 3) {
     return res.status(400).json({
@@ -184,8 +153,21 @@ async function createPayment(req, res) {
   }
 
   const cleanUserId = userId.trim();
-  const payAmount   = Number(amount)   || saaspay.PREMIUM_AMOUNT;
-  const payCurrency = (currency || saaspay.PREMIUM_CURRENCY).toUpperCase();
+  // Une seule offre Premium est actuellement configurée. Les champs historiques
+  // restent acceptés uniquement s'ils correspondent exactement au tarif serveur.
+  if (offerId !== 'premium') {
+    return res.status(400).json({ success: false, code: 'UNKNOWN_OFFER', error: 'Offre inconnue.' });
+  }
+  const payAmount = saaspay.PREMIUM_AMOUNT;
+  const payCurrency = saaspay.PREMIUM_CURRENCY;
+  if (amount !== undefined && (amount === null || typeof amount === 'boolean' ||
+      (typeof amount !== 'number' && typeof amount !== 'string') ||
+      String(amount).trim() === '' || !Number.isFinite(Number(amount)) || Number(amount) !== payAmount)) {
+    return res.status(400).json({ success: false, code: 'INVALID_AMOUNT', error: `Montant incompatible avec l’offre (attendu : ${payAmount} ${payCurrency}).`, expectedAmount: payAmount, expectedCurrency: payCurrency });
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.toUpperCase() !== payCurrency)) {
+    return res.status(400).json({ success: false, code: 'INVALID_AMOUNT', error: `Devise incompatible avec l’offre (attendue : ${payCurrency}).`, expectedAmount: payAmount, expectedCurrency: payCurrency });
+  }
 
   try { saaspay.validateAmount(payAmount, payCurrency); }
   catch (err) {
@@ -215,6 +197,9 @@ async function createPayment(req, res) {
     orderId,
     userId     : cleanUserId,
     status     : 'pending',
+    offerId    : 'premium',
+    expectedAmount: payAmount,
+    expectedCurrency: payCurrency,
     amount     : payAmount,
     currency   : payCurrency,
     phone      : phone || null,
@@ -261,6 +246,9 @@ async function createPayment(req, res) {
     userId      : cleanUserId,
     paymentUrl  : checkout.paymentUrl,   // data.payment_url
     status      : 'pending',
+    offerId     : 'premium',
+    expectedAmount: payAmount,
+    expectedCurrency: payCurrency,
     amount      : payAmount,
     currency    : payCurrency,
     expiresAt   : checkout.expiresAt,
@@ -360,7 +348,7 @@ async function processWebhookPayload(body, rawBody, signature, event, options = 
   const checkoutId    = data.checkout_id || data.id || null;
   const transactionId = data.transaction_id || checkoutId;
   const amount        = Number(data.amount) || 0;
-  const currency      = data.currency       || saaspay.PREMIUM_CURRENCY;
+  const currency      = data.currency       || null;
   const paymentMethod = data.payment_method || null;
   const paidAt        = data.paid_at        || null;
   const metadata      = data.metadata       || {};
@@ -468,8 +456,8 @@ async function resolvePaymentUser({ checkoutId, orderId, claimedUserId, provider
   return {
     userId,
     source          : storedUserId ? 'firestore' : (providerMetadataUserId ? 'provider_metadata' : 'payload'),
-    expectedAmount  : stored?.amount   || null,
-    expectedCurrency: stored?.currency || null,
+    expectedAmount  : stored?.expectedAmount || null,
+    expectedCurrency: stored?.expectedCurrency || null,
     stored,
   };
 }
@@ -504,13 +492,14 @@ async function verifyPaymentWithProvider({ checkoutId, expectedAmount, expectedC
     const currency   = statusData.currency ? String(statusData.currency).toUpperCase() : null;
     const expected   = Number(expectedAmount) || 0;
 
-    const amountOk   = !expected || !amount || amount >= expected;   // tolérance : frais éventuels
-    const currencyOk = !expectedCurrency || !currency || currency === String(expectedCurrency).toUpperCase();
-    const verified   = isPaid && amountOk && currencyOk;
+    const amountOk   = expected > 0 && amount === expected;
+    const currencyOk = !!expectedCurrency && !!currency && currency === String(expectedCurrency).toUpperCase();
+    const idOk = statusData.checkoutId === checkoutId;
+    const verified   = isPaid && amountOk && currencyOk && idOk;
 
     const reason = verified ? null
                  : (!isPaid ? 'PROVIDER_NOT_PAID'
-                 : (!amountOk ? 'PROVIDER_AMOUNT_MISMATCH' : 'PROVIDER_CURRENCY_MISMATCH'));
+                 : (!idOk ? 'PROVIDER_CHECKOUT_MISMATCH' : (!amountOk ? 'PROVIDER_AMOUNT_MISMATCH' : 'PROVIDER_CURRENCY_MISMATCH')));
 
     logger.info('[PAYMENT_VERIFY] Confirmation fournisseur', {
       checkoutId,
@@ -588,6 +577,35 @@ async function handleSuccessfulPayment({
     /* 1. Enregistrement serveur déjà existant (créé par createPayment) */
     const storedPayment = (await findStoredPayment(checkoutId)) || (await findStoredPayment(orderId)) || null;
 
+    // Une notification ne peut pas détourner une commande CONNUE : checkout,
+    // offre et orderId doivent correspondre à l'enregistrement créé par
+    // createPayment(). Les enregistrements d'avant ce correctif (sans
+    // expectedAmount/offerId) restent acceptés : le montant attendu est alors
+    // le tarif SERVEUR, jamais le montant stocké.
+    // Contrat v6 préservé : SANS enregistrement, une confirmation authentifiée
+    // (signature HMAC OU statut confirmé par le fournisseur) peut activer
+    // Premium — le tarif serveur (constantes) fait toujours foi pour le montant.
+    if (storedPayment && (
+        storedPayment.checkoutId !== checkoutId ||
+        !storedPayment.userId ||
+        (storedPayment.offerId !== undefined && storedPayment.offerId !== 'premium') ||
+        (orderId && storedPayment.orderId && storedPayment.orderId !== orderId))) {
+      logger.error('[PAYMENT_ERROR] Enregistrement de paiement non fiable — activation refusée', {
+        checkoutId, orderId,
+        recordCheckoutId: storedPayment?.checkoutId || null,
+        recordOfferId   : storedPayment?.offerId ?? null,
+      });
+      if (checkoutId) {
+        await savePayment(checkoutId, { activationError: 'UNTRUSTED_PAYMENT_RECORD' });
+      }
+      return { activated: false, reason: 'UNTRUSTED_PAYMENT_RECORD' };
+    }
+    if (!storedPayment) {
+      logger.warn('[PAYMENT] Aucun enregistrement serveur pour ce checkout — tarif serveur appliqué (contrat v6)', {
+        checkoutId, orderId,
+      });
+    }
+
     /* Traçabilité — le paiement est enregistré même si l'activation est refusée.
        ⚠️ `userId` n'est écrit que s'il est absent : le userId du client ne doit
        JAMAIS écraser l'enregistrement serveur créé par createPayment(). */
@@ -595,16 +613,14 @@ async function handleSuccessfulPayment({
       await savePayment(checkoutId, {
         status          : 'paid',
         transactionId,
-        userId          : storedPayment?.userId || userId,
         claimedUserId   : userId,
-        orderId,
-        amount,
-        currency,
+        observedOrderId : orderId,
+        observedAmount  : amount,
+        observedCurrency: currency,
         paymentMethod,
         paidAt          : paidAt || new Date().toISOString(),
         customer,
         webhookReceived : new Date().toISOString(),
-        premiumActivated: false,
         activationSource: source,
       });
     }
@@ -635,19 +651,19 @@ async function handleSuccessfulPayment({
         hint: 'Vérifier leekpay_payments/{checkoutId}.userId (écrit par createPayment) et metadata.userId renvoyé par le fournisseur.',
       });
       if (checkoutId) {
-        await savePayment(checkoutId, { premiumActivated: false, activationError: 'USER_ID_NOT_FOUND' });
+        await savePayment(checkoutId, { activationError: 'USER_ID_NOT_FOUND' });
       }
       return { activated: false, reason: 'USER_ID_NOT_FOUND' };
     }
 
     /* Un paiement déclenché par le client (poll) sans enregistrement serveur
        ni métadonnées fournisseur ne peut pas être attribué de façon fiable. */
-    if (identity.source === 'payload' && source === 'poll') {
+    if (identity.source === 'payload' && (signatureValid !== true || source === 'poll' || source === 'polling')) {
       logger.error('[PAYMENT_ERROR] Paiement non attribuable (aucun enregistrement serveur) — activation refusée', {
         checkoutId, claimedUserId: userId, source,
       });
       if (checkoutId) {
-        await savePayment(checkoutId, { premiumActivated: false, activationError: 'UNATTRIBUTABLE_PAYMENT' });
+        await savePayment(checkoutId, { activationError: 'UNATTRIBUTABLE_PAYMENT' });
       }
       return { activated: false, reason: 'UNATTRIBUTABLE_PAYMENT' };
     }
@@ -667,24 +683,24 @@ async function handleSuccessfulPayment({
 
     /* 5. Contrôle du montant / devise annoncés (le backend reste seul juge) */
     const claimedAmount   = Number(amount) || 0;
-    const claimedCurrency = String(currency || expectedCurrency).toUpperCase();
+    const claimedCurrency = typeof currency === 'string' ? currency.toUpperCase() : '';
 
-    if (claimedAmount && claimedAmount < expectedAmount) {
+    if (signatureValid === true && claimedAmount !== expectedAmount) {
       logger.error('[PAYMENT_ERROR] Montant annoncé inférieur au montant attendu — activation refusée', {
         checkoutId, claimedAmount, expectedAmount,
       });
       if (checkoutId) {
-        await savePayment(checkoutId, { premiumActivated: false, activationError: 'AMOUNT_TOO_LOW' });
+        await savePayment(checkoutId, { activationError: 'AMOUNT_TOO_LOW' });
       }
       return { activated: false, reason: 'AMOUNT_TOO_LOW' };
     }
 
-    if (claimedCurrency && expectedCurrency && claimedCurrency !== expectedCurrency) {
+    if (signatureValid === true && claimedCurrency !== expectedCurrency) {
       logger.error('[PAYMENT_ERROR] Devise annoncée différente de la devise attendue — activation refusée', {
         checkoutId, claimedCurrency, expectedCurrency,
       });
       if (checkoutId) {
-        await savePayment(checkoutId, { premiumActivated: false, activationError: 'CURRENCY_MISMATCH' });
+        await savePayment(checkoutId, { activationError: 'CURRENCY_MISMATCH' });
       }
       return { activated: false, reason: 'CURRENCY_MISMATCH' };
     }
@@ -703,7 +719,6 @@ async function handleSuccessfulPayment({
       });
       if (checkoutId) {
         await savePayment(checkoutId, {
-          premiumActivated    : false,
           activationError     : verification.reason || 'NOT_VERIFIED',
           pendingVerification : true,
         });
@@ -712,24 +727,18 @@ async function handleSuccessfulPayment({
     }
 
     /* 7. Activation Premium — identifiant résolu côté serveur uniquement */
-    await activatePremiumFirestore(identity.userId, {
+    const activated = await activatePremiumFirestore(identity.userId, {
       checkoutId,
       transactionId,
       amount         : claimedAmount || expectedAmount,
       currency       : expectedCurrency,
       paymentMethod  : paymentMethod || verification.paymentMethod || 'saaspay',
       paidAt,
+      verifiedVia: verification.via,
     });
 
-    if (checkoutId) {
-      processedCheckouts.add(checkoutId);
-      await savePayment(checkoutId, {
-        premiumActivated: true,
-        activatedAt     : new Date().toISOString(),
-        activatedUserId : identity.userId,
-        verifiedVia     : verification.via,
-      });
-    }
+    if (checkoutId) processedCheckouts.add(checkoutId);
+    if (!activated) return { activated: false, reason: 'ALREADY_PROCESSED' };
 
     /* 8. Notification temps réel */
     try {
