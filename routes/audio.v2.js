@@ -33,6 +33,7 @@ const {
   DIRS,
 } = require('../services/uploadService');
 const { addTranscriptionJob } = require('../services/queueService');
+const audioStorage = require('../services/audioStorage');
 const { getTranscriptionStatus } = require('../services/transcriptionService');
 const { logger } = require('../middleware/logger');
 
@@ -98,27 +99,50 @@ router.post(
       const fileUrl  = buildFileUrl('audio', filename);
       const now      = new Date().toISOString();
 
-      // ── Stratégie persistance audio ────────────────────────
+      // ── Stratégie persistance audio (V13 / C-03) ───────────
       // Render ephemeral FS : les fichiers sont effacés à chaque redeploy.
-      // Pour les vocaux courts (≤ 1.5 MB), on stocke le base64 dans Firestore.
-      // Pour les fichiers plus grands, on garde l'URL disque (playback immédiat,
-      // mais 404 après redeploy — acceptable pour gros fichiers).
-      const MAX_AUDIO_B64 = 1.5 * 1024 * 1024; // 1.5 MB
-      let audioDataUri = null;
+      //  1. Vocaux ≤ 700 Ko → base64 dans Firestore. Seuil corrigé : l'ancien
+      //     seuil (1.5 Mo) produisait ~2 Mo de base64 > limite doc Firestore
+      //     (1 Mio) → l'écriture échouait et la fiche audio était PERDUE.
+      //  2. Fichiers plus gros → Firebase Storage SI FIREBASE_STORAGE_BUCKET
+      //     est configuré (URL-capacité permanente), sinon URL disque
+      //     éphémère (comportement historique préservé).
+      const MAX_AUDIO_B64  = 700 * 1024;      // 700 Ko → base64 ≈ 933 Kio < 1 Mio
+      const MAX_B64_CHARS  = 900 * 1024;      // garde-fou absolu sur la chaîne
+      let audioDataUri   = null;
+      let audioStoragePath = null;
+      let audioStorageUrl  = null;
 
       if (req.file.size <= MAX_AUDIO_B64) {
         try {
           const buf  = fs.readFileSync(filePath);
           const b64  = buf.toString('base64');
-          audioDataUri = `data:${req.file.mimetype};base64,${b64}`;
-          logger.info('[Audio] Small audio stored as base64 in Firestore', { uid, size: req.file.size });
+          if (b64.length <= MAX_B64_CHARS) {
+            audioDataUri = `data:${req.file.mimetype};base64,${b64}`;
+            logger.info('[Audio] Small audio stored as base64 in Firestore', { uid, size: req.file.size });
+          } else {
+            logger.warn('[Audio] base64 trop volumineux pour Firestore — bascule stockage/disque', { uid, size: req.file.size });
+          }
         } catch (b64Err) {
           logger.warn('[Audio] base64 conversion failed, keeping disk URL', { error: b64Err.message });
         }
       }
 
-      // URL à utiliser : data URI (persistant) ou URL disque (éphémère)
-      const audioUrl = audioDataUri || fileUrl;
+      // Fichiers trop gros pour Firestore → stockage objet durable (si configuré)
+      if (!audioDataUri && audioStorage.isEnabled()) {
+        try {
+          const buf = fs.readFileSync(filePath);
+          const up  = await audioStorage.uploadBuffer(buf, `audio/${filename}`, req.file.mimetype);
+          audioStoragePath = up.storagePath;
+          audioStorageUrl  = up.downloadUrl;
+          logger.info('[Audio] Audio stored in Firebase Storage', { uid, size: req.file.size, storagePath: audioStoragePath });
+        } catch (stErr) {
+          logger.warn('[Audio] Storage upload failed, keeping disk URL', { error: stErr.message });
+        }
+      }
+
+      // URL à utiliser : data URI (persistant) > URL Storage (persistante) > disque (éphémère)
+      const audioUrl = audioDataUri || audioStorageUrl || fileUrl;
 
       const audioDoc = {
         id              : filename.replace(/\.[^.]+$/, ''),  // sans extension
@@ -128,6 +152,7 @@ router.post(
         size            : req.file.size,
         url             : audioUrl,
         audioDataUri    : audioDataUri || null,  // base64 pour persistance
+        storagePath     : audioStoragePath || null,  // objet Firebase Storage (V13)
         uploaderId      : uid,
         duration        : metadata?.duration      || null,
         durationFormatted: metadata?.duration
@@ -146,27 +171,50 @@ router.post(
       // Sauvegarder en Firestore
       const db = getDb();
       let docId = audioDoc.id;
+      let saved = false;
 
       if (db) {
         try {
           const ref = await db.collection('audio_messages').add(audioDoc);
           docId = ref.id;
+          saved = true;
           audioDoc.id = docId;
         } catch (dbErr) {
+          // Repli : si la base64 fait échouer l'écriture (doc > 1 Mio), la fiche
+          // est sauvegardée SANS elle (l'audio reste accessible via l'URL).
           logger.warn('[Audio] Firestore save failed', { error: dbErr.message });
+          if (audioDoc.audioDataUri) {
+            try {
+              delete audioDoc.audioDataUri;
+              audioDoc.url = audioStorageUrl || fileUrl;
+              audioDataUri = null;
+              const ref2 = await db.collection('audio_messages').add(audioDoc);
+              docId = ref2.id;
+              saved = true;
+              audioDoc.id = docId;
+              logger.info('[Audio] Firestore save retry without base64 OK', { docId });
+            } catch (dbErr2) {
+              logger.warn('[Audio] Firestore save retry failed', { error: dbErr2.message });
+            }
+          }
         }
+      }
+
+      // Ne jamais annoncer un document inexistant comme sauvegardé.
+      if (!saved) {
+        return res.status(503).json({ error: 'Enregistrement audio indisponible.', code: 'AUDIO_SAVE_FAILED' });
       }
 
       logger.info('[Audio] Upload success', {
         uid, filename, size: req.file.size, duration: metadata?.duration,
-        storedAs: audioDataUri ? 'base64' : 'disk-url',
+        storedAs: audioDataUri ? 'base64' : (audioStoragePath ? 'storage' : 'disk-url'),
       });
 
       return res.status(201).json({
         success      : true,
         id           : docId,
         filename,
-        url          : audioUrl,
+        url          : audioDoc.url,
         size         : req.file.size,
         mimetype     : req.file.mimetype,
         duration     : metadata?.duration      || null,
@@ -235,7 +283,20 @@ router.post('/transcribe/:id', auth, async (req, res) => {
     const hasBase64    = audioDataUri && audioDataUri.startsWith('data:');
     const hasDiskFile  = audioPath && fs.existsSync(audioPath);
 
-    if (!hasBase64 && !hasDiskFile) {
+    // V13/C-03 : repli Firebase Storage — le fichier survit aux redéploiements
+    let storageTempFile = null;
+    if (!hasBase64 && !hasDiskFile && audioData.storagePath && audioStorage.isEnabled()) {
+      try {
+        const ext      = path.extname(audioData.storagePath).replace(/[^a-z0-9.]/gi, '') || '.bin';
+        storageTempFile = path.join(DIRS.audio, `tmp_storage_${id}_${Date.now()}${ext}`);
+        await audioStorage.downloadToFile(audioData.storagePath, storageTempFile);
+      } catch (dlErr) {
+        logger.error('[Audio] Storage download failed', { id, error: dlErr.message });
+        return res.status(502).json({ error: 'Récupération du fichier audio impossible (stockage).', code: 'STORAGE_ERROR' });
+      }
+    }
+
+    if (!hasBase64 && !hasDiskFile && !storageTempFile) {
       return res.status(404).json({
         error: 'Fichier audio introuvable (ni sur disque ni en Firestore base64). Il a peut-être été effacé lors d\'un redeploy.',
         code : 'FILE_NOT_FOUND',
@@ -244,8 +305,8 @@ router.post('/transcribe/:id', auth, async (req, res) => {
     }
 
     // Si on a la base64, écrire un fichier temporaire pour le worker Whisper
-    let transcriptionAudioPath = audioPath;
-    let tempFile               = null;
+    let transcriptionAudioPath = storageTempFile || audioPath;
+    let tempFile               = storageTempFile;
     if (hasBase64 && !hasDiskFile) {
       try {
         const matches = audioDataUri.match(/^data:([^;]+);base64,(.+)$/s);

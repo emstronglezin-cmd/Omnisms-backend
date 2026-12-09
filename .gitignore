@@ -13,3 +13,6 @@ logs/
 # Firebase service account key
 config/omnisms-b98c5-firebase-adminsdk-fbsvc-c49b735d46.json
 functions/omnisms-b98c5-firebase-adminsdk-fbsvc-c49b735d46.json
+
+# Fichiers uploadés en runtime (audio/images éphémères — jamais commités)
+uploads/
