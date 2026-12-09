@@ -36,6 +36,13 @@ function makeDb() {
   });
   return {
     _store: store,
+    runTransaction: async (fn) => {
+      const operations = [];
+      const tx = { get: ref => ref.get(), delete: ref => operations.push(() => ref.delete()), update: (ref, data) => operations.push(() => ref.update(data)) };
+      const result = await fn(tx);
+      for (const op of operations) await op();
+      return result;
+    },
     collection: (name) => ({
       doc: (id) => docRef(name, id || `auto-${++auto}`),
       where: (f, _op, v) => ({ limit: (n) => q(name, { f, v }, n) }),
@@ -133,10 +140,13 @@ const hB = () => ({ Authorization: `Bearer ${tok('u-issa')}` });
   check('compte sans appareil → skipped no_devices (pas d erreur)', out.skipped === 'no_devices', out);
 
   /* ── 5. Invalidation des tokens morts ── */
+  await dbStub.collection('users').doc('u-awa').set({ fcmTokens: [{ token: TOKEN_A }, { token: TOKEN_B }] }, { merge: true });
   global.__FCM.mode = 'invalid';
   out = await push.sendPushToUser('u-awa', { title: 'x' });
   global.__FCM.mode = 'ok';
   check('tokens rejetés par FCM → invalidation automatique (2 supprimés)', out.invalidRemoved === 2 && dbStub._store.get('device_tokens').size === 0, out);
+
+  check('tokens morts également retirés du profil utilisateur', dbStub._store.get('users').get('u-awa').fcmTokens.length === 0);
 
   /* ── 6. Préférences (endpoints ORIGINAUX préservés) + respect par le push ── */
   await dbStub.collection('users').doc('u-awa').set({ name: 'Awa', notificationsEnabled: true });

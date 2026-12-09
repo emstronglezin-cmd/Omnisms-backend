@@ -110,7 +110,7 @@ async function listDevices(uid) {
 /** Erreurs FCM qui signifient « ce token ne servira plus jamais » → nettoyage. */
 function isInvalidTokenError(e) {
   const m = String((e && (e.code || e.message)) || '');
-  return /registration-token-not-registered|invalid-registration-token|unregistered|invalid-argument|mismatch/i.test(m);
+  return /registration-token-not-registered|invalid-registration-token|unregistered/i.test(m);
 }
 
 /**
@@ -176,7 +176,21 @@ async function sendPushToUser(uid, { title, body, data } = {}) {
   // Invalidation : token désinstallé/invalide → suppression (renouvellement par l'app au prochain lancement)
   let invalidRemoved = 0;
   for (const t of invalid) {
-    try { await db.collection(TOKENS_COL).doc(t.docId).delete(); invalidRemoved++; } catch (_) {}
+    try {
+      const tokenRef = db.collection(TOKENS_COL).doc(t.docId);
+      const userRef = db.collection('users').doc(String(uid));
+      const removed = await db.runTransaction(async (tx) => {
+        const [device, user] = await Promise.all([tx.get(tokenRef), tx.get(userRef)]);
+        // L'appareil peut avoir changé de compte pendant l'envoi.
+        if (!device.exists || device.data().uid !== String(uid) || device.data().token !== t.token) return false;
+        tx.delete(tokenRef);
+        if (user.exists && Array.isArray(user.data().fcmTokens)) {
+          tx.update(userRef, { fcmTokens: user.data().fcmTokens.filter(x => x && x.token !== t.token) });
+        }
+        return true;
+      });
+      if (removed) invalidRemoved++;
+    } catch (err) { logger.warn('[Push] Nettoyage token impossible', { error: err.message }); }
   }
   if (sent > 0) logger.info('[Push] notification envoyée', { uid: '***', sent, failed, invalidRemoved });
   return { attempted: tokens.length, sent, failed, invalidRemoved };
