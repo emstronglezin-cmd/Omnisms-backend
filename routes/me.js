@@ -14,10 +14,59 @@ const bcrypt       = require('bcrypt');
 const db           = require('../config/firebase');
 const firebaseAuth = require('../middleware/firebaseAuth');
 const { logger }   = require('../middleware/logger');
+const { body, validationResult } = require('express-validator');
+const crypto = require('crypto');
 const { normalizePhone } = require('../services/phoneNormalizer');
 const { withAvatarFields } = require('../services/profileSerializer');
 
 const auth = firebaseAuth;  // accepte Firebase token + JWT
+
+/* Les deux représentations sont mises à jour dans la même transaction : le
+ * registre historique device_tokens reste utilisé par les anciennes apps. */
+const tokenValidators = [
+  body('fcmToken').isString().bail().isLength({ min: 20, max: 4096 }).custom(v => v.trim() === v),
+];
+async function changePushToken(req, res) {
+  if (!validationResult(req).isEmpty()) return res.status(400).json({ code: 'INVALID_PUSH_TOKEN', error: 'Token ou plateforme invalide.' });
+  const { fcmToken, platform } = req.body;
+  const uid = req.user.uid;
+  const hash = crypto.createHash('sha256').update(fcmToken).digest('hex');
+  const userRef = db.collection('users').doc(uid);
+  const tokenRef = db.collection('device_tokens').doc(hash);
+  try {
+    const result = await db.runTransaction(async tx => {
+      const [user, device] = await Promise.all([tx.get(userRef), tx.get(tokenRef)]);
+      if (!user.exists) return { error: 'USER_NOT_FOUND' };
+      const oldDevice = device.exists ? device.data() : null;
+      if (req.method === 'DELETE' && oldDevice && oldDevice.uid !== uid) return { error: 'FORBIDDEN' };
+      let previousRef, previous;
+      if (req.method === 'POST' && oldDevice && oldDevice.uid && oldDevice.uid !== uid) {
+        previousRef = db.collection('users').doc(oldDevice.uid);
+        previous = await tx.get(previousRef);
+      }
+      const list = Array.isArray(user.data().fcmTokens) ? user.data().fcmTokens : [];
+      const updated = list.filter(x => x && x.token !== fcmToken);
+      const now = new Date().toISOString();
+      if (req.method === 'POST') {
+        updated.push({ token: fcmToken, platform, updatedAt: now });
+        tx.set(tokenRef, { token: fcmToken, uid, platform, tokenHashPrefix: hash.slice(0, 12), updatedAt: now, createdAt: oldDevice?.createdAt || now }, { merge: true });
+        if (previous?.exists) {
+          const prior = Array.isArray(previous.data().fcmTokens) ? previous.data().fcmTokens : [];
+          tx.update(previousRef, { fcmTokens: prior.filter(x => x && x.token !== fcmToken) });
+        }
+      } else if (oldDevice) tx.delete(tokenRef);
+      tx.update(userRef, { fcmTokens: updated });
+      return { ok: true };
+    });
+    if (result.error) return res.status(result.error === 'FORBIDDEN' ? 403 : 404).json({ code: result.error });
+    return res.status(200).json({ ok: true });
+  } catch (err) {
+    logger.error('[Push] Mise à jour token impossible', { error: err.message });
+    return res.status(503).json({ code: 'PUSH_TOKEN_UNAVAILABLE', error: 'Enregistrement indisponible.' });
+  }
+}
+router.post('/push-token', auth, [...tokenValidators, body('platform').isIn(['android', 'ios', 'web'])], changePushToken);
+router.delete('/push-token', auth, tokenValidators, changePushToken);
 
 /* ── GET /me ──────────────────────────────────────────────── */
 router.get('/', auth, async (req, res) => {
@@ -29,7 +78,7 @@ router.get('/', auth, async (req, res) => {
     }
 
     const user = snap.data();
-    const { password: _pw, ...safeUser } = user;
+    const { password: _pw, fcmTokens: _fcmTokens, ...safeUser } = user;
 
     return res.status(200).json(withAvatarFields({
       id          : snap.id,
@@ -135,7 +184,7 @@ router.put('/profile', auth, async (req, res) => {
     // Return updated profile so frontend can refresh in one round-trip
     const snap = await db.collection('users').doc(uid).get();
     const user = snap.data() || {};
-    const { password: _pw, ...safeUser } = user;
+    const { password: _pw, fcmTokens: _fcmTokens, ...safeUser } = user;
 
     return res.status(200).json({
       success: true,
