@@ -378,9 +378,6 @@ loadOptional('./routes/smsCost',       '/sms-cost');
 loadOptional('./routes/subscriptions', '/subscriptions');
 loadOptional('./routes/sms.hybrid',    '/sms/hybrid');
 
-/* ── Ancienne route contacts (rétrocompat) ───────────────── */
-loadOptional('./routes/contacts', '/');
-
 /* ── API status ──────────────────────────────────────────── */
 app.get('/api/status', (_req, res) => {
   const lpOk      = checkLeekPay();
