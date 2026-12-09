@@ -217,3 +217,34 @@ curl http://localhost:5000/admin/stats \
   tant que la conformité n'est pas validée ; le canal de recharge reste le SMS.
 - Docs : `docs/RUNBOOK_CREDITS.md` (runbook « payé mais non crédité », checklist de
   validation) · `firestore.rules` · `firestore.indexes.json`.
+
+## Disponibilité et notifications push
+
+- `GET /health` est public, exclu du limiteur global et du slow-down. Il
+  renvoie `status: "ok"` et conserve les champs de diagnostic historiques.
+  Pour un contrôle externe, configurer dans UptimeRobot un moniteur HTTP(S)
+  ciblant `https://<votre-backend>/health` avec un intervalle de 10 minutes.
+  Un ping ne garantit pas l'absence de cold start ni la disponibilité des
+  dépendances ; vérifier les conditions du forfait Render et surveiller aussi
+  l'état des services en aval.
+- `POST /api/me/push-token` : authentification JWT ou Firebase, JSON
+  `{ "fcmToken": "…", "platform": "android|ios|web" }`. Enregistrement
+  unique par appareil ; renouveler le token lorsque Firebase le change.
+- `DELETE /api/me/push-token` : authentification et JSON `{ "fcmToken": "…" }` ;
+  à appeler à la déconnexion. Les endpoints historiques de notifications
+  restent disponibles. Les tokens sont des données sensibles à ne pas journaliser.
+- L'envoi utilise Firebase Admin et le registre existant `device_tokens` ; la
+  configuration Firebase Admin existante s'applique. Pour iOS, configurer
+  également APNs dans Firebase. Aucun push réel n'est envoyé par les tests.
+
+Tests ciblés :
+
+```sh
+npm ci
+node test/push-token-v14-tests.js
+node test/push-notifications-tests.js
+node test/payment-idempotence-v14-tests.js
+node test/payment-amount-v13-tests.js
+node test/admin-payment-tests.js
+node test/audio-storage-v13-tests.js
+```
