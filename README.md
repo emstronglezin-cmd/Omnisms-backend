@@ -248,3 +248,10 @@ node test/payment-amount-v13-tests.js
 node test/admin-payment-tests.js
 node test/audio-storage-v13-tests.js
 ```
+
+Stockage audio : `FIREBASE_STORAGE_BUCKET` est facultative ; sans bucket
+configuré et accessible, les gros fichiers restent sur le disque éphémère.
+Une panne du stockage objet peut également entraîner ce repli : ne pas compter
+sur une conservation durable tant que l'intégration n'est pas configurée et
+vérifiée. La régression du contrôleur de paiement historique se lance aussi
+avec `TEST_LEGACY_PAYMENT=1 node test/payment-amount-v13-tests.js`.
