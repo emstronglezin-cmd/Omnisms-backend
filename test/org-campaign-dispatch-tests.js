@@ -35,5 +35,14 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  docs.set('organizations/o/contacts/r3',{phoneE164:'+22670000002',optedOut:false});
  docs.set('org_phone_optouts/'+digestPhone('+22670000002'),{optedOut:true});
  assert.equal((await dispatchSms({...input,contactId:'r3'})).state,'opted_out');assert.equal(sends,1);
- console.log('Campaign dispatch: PASS (duplicate execution, debit idempotence, uncertain outcome, opt-out; simulated)');
+ docs.set('organizations/o/campaigns/c3',{status:'sending'});
+ docs.set('organizations/o/contacts/q1',{phoneE164:'+22670000003',optedOut:false});
+ docs.set('organizations/o/contacts/q2',{phoneE164:'+22670000004',optedOut:false});
+ docs.set('organizations/o/campaigns/c3/recipients/q1',{status:'queued'});
+ docs.set('organizations/o/campaigns/c3/recipients/q2',{status:'queued'});
+ await credits.reserve(db,{orgId:'o',campaignId:'c3',credits:2});
+ let competingSends=0; const compete={...input,campaignId:'c3',sendOnce:async()=>{competingSends++;return {providerMessageId:'accepted'};}};
+ const competing=await Promise.all([dispatchSms({...compete,contactId:'q1'}),dispatchSms({...compete,contactId:'q2'})]);
+ assert.equal(competingSends,1);assert(competing.some(x=>x.state==='insufficient_reservation'));
+ console.log('Campaign dispatch: PASS (duplicate execution, limited funds, debit idempotence, uncertain outcome, opt-out; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1});
