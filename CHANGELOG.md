@@ -2,6 +2,47 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.8.0] - 2026-12-10 — Activation Organisations
+
+### ✅ Added
+
+#### Routes organisations montées
+- **`/api/orgs`** montée dans `server.js` (composition `routes/orgApi.js`) : CRUD organisations RBAC, invitations vérifiées, transfert de propriété transactionnel, contacts, listes, modèles, campagnes, crédits, stats. Sans token → 401.
+- **Webhooks organisation montés** (fail-closed) :
+  - `POST /api/webhooks/sms-gateway/delivery` — DLR HMAC (`SMS_GATEWAY_WEBHOOK_SECRET`) → reçus de livraison organisation ;
+  - `POST /api/webhooks/webhook/org-credits` — confirmation crédits org (HMAC + vérification SaaSPay serveur → règlement Firestore idempotent).
+
+#### Annulation de campagne (`POST /api/orgs/:orgId/campaigns/:id/cancel`)
+- Transition atomique : `draft`/`sending` → `cancelled` (rôle minimal sender).
+- Remboursement du **seul reste prouvé inutilisé** (`remaining - claimed`) ; les allocations `claimed` (envoi remis au fournisseur) restent réservées pour réconciliation — jamais remboursées automatiquement.
+- Tâches outbox `pending` → `cancelled` ; tâches `leased` clôturées par le worker via vérification de l'état campagne.
+- Capture idempotente acceptée sur réservation `cancelled` (un envoi déjà remis qui aboutit est débité, pas remboursé).
+- Idempotent (déjà annulée → `alreadyDone`, aucun double remboursement).
+
+#### Reprise des échecs (`POST /api/orgs/:orgId/campaigns/:id/retry-failed`)
+- Réinitialise les destinataires finalisés `failed` et les tâches outbox terminales `failed` (budget épuisé sans finalisation). Les tâches `uncertain` ne sont **jamais** relancées.
+- Re-vérification contact + marqueur STOP dans la transaction → opt-out récent → `skipped_optout` (jamais renvoyé).
+- Crédits re-réservés sur la **même référence** de réservation : réouverture bornée si fermée (écriture comptable `RESERVATION:retry` dédiée), couverture vérifiée si ouverte ; `claimed > 0` → `409 RECONCILIATION_REQUIRED`.
+- Les tâches réenregistrées sont redécouvertes par le tick de récupération du worker (30 s).
+
+#### Protection du compte propriétaire
+- `POST /api/account/delete` refuse (409 `OWNER_TRANSFER_REQUIRED` + liste des organisations) tout propriétaire effectif (`members.role='owner'` **et** `organizations.ownerUid`) — l'organisation ne peut jamais être orphelinée.
+- Membre non propriétaire : ses memberships sont retirées à la suppression (best-effort, borné) ; les données des autres membres restent intactes.
+- Firestore illisible → **fail-closed** (503), suppression retentable.
+- Page web `/api/account/web` mise à jour (mention du transfert préalable).
+
+#### Worker campagnes organisations
+- `workers/campaignWorker.js` démarré par le serveur si `ORG_CAMPAIGN_WORKER_ENABLED=true` (outbox durable, BullMQ + fallback inline, arrêt propre sur SIGTERM).
+- `recoverDue` rendu **indépendant des index composites** (requêtes mono-champ + filtrage mémoire) : la reprise fonctionne même sans déploiement d'index Firestore.
+- Vérification de l'état campagne avant toute livraison : campagne fermée → tâche `cancelled`, destinataire `queued` → `cancelled`, zéro envoi.
+
+### 🔧 Configuration (render.yaml)
+- `ORG_CAMPAIGN_SEND_ENABLED=true`, `ORG_CAMPAIGN_WORKER_ENABLED=true` (activation) ; `ORG_STOP_ENABLED`, `ORG_CREDIT_PACKS_JSON`, `PAYMENT_WEBHOOK_REQUIRE_SIGNATURE` en `sync:false` (à activer après configuration des secrets correspondants).
+
+### 🧪 Tests
+- Nouvelles suites : `org-campaign-cancel-tests.js`, `org-campaign-retry-tests.js`, `org-owner-protection-tests.js` (Firestore simulé).
+- 34/35 suites org passent ; `org-bullmq-redis-integration-tests.js` requiert un Redis local réel (prérequis d'environnement inchangé) ; `npm test` 93/93 ; 14 suites baseline passent.
+
 ## [4.2.0] - 2026-06-16
 
 ### ✅ Added

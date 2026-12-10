@@ -169,3 +169,24 @@ services:
       # ── CORS ───────────────────────────────────────────────
       - key: CORS_ORIGIN
         value: "https://omnisms.netlify.app,https://omnisms.web.app"
+
+      # ── Organisations (activation — annulation, reprise des échecs et
+      #    protection du compte propriétaire livrées et testées) ─────────
+      # Montage /api/orgs + webhooks org : actifs par le code, sans drapeau.
+      # Envoi des campagnes organisations (publish + worker de traitement) :
+      - key: ORG_CAMPAIGN_SEND_ENABLED
+        value: "true"
+      - key: ORG_CAMPAIGN_WORKER_ENABLED
+        value: "true"
+      # STOP organisation entrant : activer UNIQUEMENT si la passerelle SMS
+      # signe correctement les webhooks (HMAC) — sinon laisser désactivé.
+      - key: ORG_STOP_ENABLED
+        sync: false
+      # Catalogue explicite des packs de crédits org (JSON strict, aucun
+      # tarif par défaut) — requis pour le checkout organisation.
+      - key: ORG_CREDIT_PACKS_JSON
+        sync: false
+      # Signature HMAC stricte des webhooks paiement existants — activer
+      # uniquement après configuration des secrets fournisseur respectifs.
+      - key: PAYMENT_WEBHOOK_REQUIRE_SIGNATURE
+        sync: false

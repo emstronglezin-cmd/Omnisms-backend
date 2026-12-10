@@ -55,6 +55,7 @@ const WEB_PAGE = `<!doctype html>
 <p>Vous pouvez aussi supprimer votre compte depuis l'application : <b>Profil → Paramètres → Supprimer mon compte</b>.</p>
 <div class="warn"><b>Attention — action définitive.</b> Sont supprimés ou anonymisés sous 30 jours :</div>
 <ul><li>Votre profil (nom, e-mail, avatar, numéro de téléphone)</li><li>Vos contacts et conversations</li><li>Vos crédits restants (non remboursables)</li></ul>
+<div class="warn"><b>Propriétaire d'une organisation ?</b> Vous devez d'abord transférer la propriété à un autre membre depuis l'application avant de pouvoir supprimer votre compte.</div>
 <form id="f">
  <label for="tel">Votre numéro de téléphone (format international)</label>
  <input id="tel" type="tel" placeholder="+226 70 00 00 00" required autocomplete="tel">
@@ -123,6 +124,32 @@ router.post('/delete', auth, async (req, res) => {
   const uid = req.user && req.user.uid;
   if (!uid) return res.status(401).json({ error: 'Authentification requise.', code: 'UNAUTHENTICATED' });
   try {
+    /* ── Protection du compte propriétaire d'organisation ──
+       Une organisation ne doit jamais être orphelinée : le propriétaire doit
+       transférer la propriété à un membre existant AVANT de supprimer son
+       compte. Si l'état organisation est illisible, on échoue fermé (503) —
+       la suppression reste toujours retentable. */
+    const orgGuard = require('../services/orgAccountGuard');
+    let ownedOrgs = [];
+    try {
+      ownedOrgs = await orgGuard.listOwnedOrganizations(db, uid);
+    } catch (err) {
+      logger.error('[Account] État organisation illisible — suppression refusée (fail-closed)', { uid, error: err.message });
+      return res.status(503).json({ error: 'État organisation indisponible. Réessayez.', code: 'ORG_STATE_UNAVAILABLE' });
+    }
+    if (ownedOrgs.length) {
+      logger.warn('[Account] Suppression refusée — propriétaire d\'organisation', { uid, orgs: ownedOrgs.length });
+      return res.status(409).json({
+        error: 'Vous êtes propriétaire d\'une organisation. Transférez la propriété à un autre membre avant de supprimer votre compte.',
+        code: 'OWNER_TRANSFER_REQUIRED',
+        organizations: ownedOrgs,
+      });
+    }
+    // Membre non propriétaire : retrait de ses memberships (best-effort, borné)
+    // pour que les autres membres ne voient plus un compte supprimé.
+    let membershipsRemoved = 0;
+    try { membershipsRemoved = await orgGuard.removeMemberships(db, uid); } catch (_) { /* non bloquant */ }
+
     const now = new Date().toISOString();
     const accountCleanup = require('../services/accountCleanup');
     // Téléphones AVANT scrub (docs otp_codes hashés par numéro)
@@ -182,6 +209,7 @@ router.post('/delete', auth, async (req, res) => {
         adRevenuesDeleted           : cleanup.adRevenuesDeleted || 0,
         otpCodesDeleted             : cleanup.otpCodesDeleted || 0,
         audioFilesDeleted           : cleanup.audioFilesDeleted || 0,
+        orgMembershipsRemoved       : membershipsRemoved || 0,
       },
       message: `Compte supprimé. Les données résiduelles seront purgées définitivement sous ${RETENTION_DAYS} jours.`,
     });

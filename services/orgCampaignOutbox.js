@@ -35,9 +35,10 @@ async function ownsLease(db,ids,{workerId,leaseId,now=Date.now()}={}){
  });
 }
 async function finish(db,ids,{workerId,leaseId,outcome,now=Date.now(),retryDelayMs=60000}={}){
- const ref=key(db,ids);millis(now);if(!valid(workerId)||!valid(leaseId)||!['done','uncertain','failed','retry'].includes(outcome)||!Number.isSafeInteger(retryDelayMs)||retryDelayMs<0||!Number.isSafeInteger(now+retryDelayMs))throw Object.assign(new Error('Invalid outcome'),{code:'INVALID_OUTCOME'});
+ const ref=key(db,ids);millis(now);if(!valid(workerId)||!valid(leaseId)||!['done','uncertain','failed','retry','cancelled'].includes(outcome)||!Number.isSafeInteger(retryDelayMs)||retryDelayMs<0||!Number.isSafeInteger(now+retryDelayMs))throw Object.assign(new Error('Invalid outcome'),{code:'INVALID_OUTCOME'});
  return db.runTransaction(async tx=>{const snap=await tx.get(ref);if(!snap.exists)return{updated:false,reason:'MISSING'};const task=snap.data();
  // A stale worker cannot complete a task after its lease was taken over.
+ if(task.status==='cancelled')return{updated:false,reason:'ALREADY_CANCELLED'};
  if(task.status!=='leased'||task.leaseOwner!==workerId||task.leaseId!==leaseId||task.leaseUntil<=now)return{updated:false,reason:'LEASE_LOST'};
  // retry is only valid when the caller can prove no external send occurred.
  const status=outcome==='retry'?'pending':outcome;

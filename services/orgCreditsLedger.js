@@ -69,7 +69,8 @@ async function capture(db, {orgId,campaignId,recipientId,credits,requireClaimed 
       if (previous.data().credits!==credits) throw Object.assign(new Error('Capture conflict'),{code:'CAPTURE_CONFLICT'});
       return {alreadyDone:true};
     }
-    if (!reservation.exists || reservation.data().status!=='open') throw Object.assign(new Error('Reservation unavailable'),{code:'RESERVATION_CLOSED'});
+    if (!reservation.exists || !['open','cancelled'].includes(reservation.data().status) || (reservation.data().status==='cancelled' && requireClaimed !== true))
+      throw Object.assign(new Error('Reservation unavailable'),{code:'RESERVATION_CLOSED'});
     const r=reservation.data();
     if (r.orgId!==orgId || r.campaignId!==campaignId || !Number.isSafeInteger(r.remaining) || !Number.isSafeInteger(r.consumed) || r.consumed < 0 || !Number.isSafeInteger(r.consumed + credits) || r.remaining<credits || current.reserved<credits)
       throw Object.assign(new Error('Reservation balance invalid'),{code:'RESERVATION_CONFLICT'});

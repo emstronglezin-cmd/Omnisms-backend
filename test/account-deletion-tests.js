@@ -30,6 +30,9 @@ function makeDb() {
       limit: function () { return this; },
       get: async () => ({ docs: [...colMap(name).entries()].map(([id, d]) => ({ id, data: () => JSON.parse(JSON.stringify(d)), ref: docRef(name, id) })) }),
     }),
+    // Garde propriétaire d'organisation : aucune membership dans ce mock
+    // (les utilisateurs de test ne sont propriétaires d'aucune organisation).
+    collectionGroup: () => ({ where: function () { return this; }, limit: function () { return this; }, get: async () => ({ docs: [] }) }),
     batch: () => {
       const ops = [];
       return {

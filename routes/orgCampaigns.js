@@ -98,6 +98,38 @@ router.post('/:campaignId/send',async(req,res)=>{
   return failure(res,err);
  }
 });
-for(const action of ['cancel','retry-failed'])router.post(`/:campaignId/${action}`,(_req,res)=>res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'}));
+// ── Annulation (opération de sécurité, disponible dès le montage) ──
+// Aucun envoi déclenché : transitions atomiques + remboursement du seul
+// reste prouvé inutilisé. Un envoi déjà remis au fournisseur peut aboutir.
+router.post('/:campaignId/cancel',async(req,res)=>{
+ try{
+  const result=await require('../services/orgCampaignCancel').cancelCampaign(db,{orgId:req.org.id,campaignId:req.params.campaignId,actorUid:req.user.uid});
+  return res.status(200).json(result);
+ }catch(err){
+  const code=err.code||'CAMPAIGN_UNAVAILABLE';
+  if(code==='FORBIDDEN')return res.status(403).json({code,message:'Rôle insuffisant.'});
+  if(code==='CAMPAIGN_NOT_FOUND')return res.status(404).json({code,message:'Campagne introuvable.'});
+  if(['INVALID_CAMPAIGN_STATE','RESERVATION_CONFLICT','CAMPAIGN_TOO_LARGE'].includes(code))return res.status(409).json({code,message:'Annulation impossible en l\'état.'});
+  logger.error('[OrgCampaign] Annulation impossible',{error:code});
+  return res.status(503).json({code:'CAMPAIGN_UNAVAILABLE',message:'Service indisponible.'});
+ }
+});
+// ── Reprise des échecs (uniquement si l'envoi est activé) ──
+// Réserve les crédits relancés sur la même référence ; le tick de récupération
+// du worker (30 s) redécouvre les tâches réenregistrées. Ambigu ≠ relancé.
+router.post('/:campaignId/retry-failed',async(req,res)=>{
+ if(String(process.env.ORG_CAMPAIGN_SEND_ENABLED||'').toLowerCase()!=='true')return res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'});
+ try{
+  const result=await require('../services/orgCampaignRetry').retryFailedRecipients(db,{orgId:req.org.id,campaignId:req.params.campaignId,actorUid:req.user.uid});
+  return res.status(200).json(result);
+ }catch(err){
+  const code=err.code||'CAMPAIGN_UNAVAILABLE';
+  if(code==='FORBIDDEN')return res.status(403).json({code,message:'Rôle insuffisant.'});
+  if(code==='CAMPAIGN_NOT_FOUND')return res.status(404).json({code,message:'Campagne introuvable.'});
+  if(['INVALID_CAMPAIGN_STATE','RESERVATION_CONFLICT','RECONCILIATION_REQUIRED','INSUFFICIENT_CREDITS','INVALID_COUNTERS','CAMPAIGN_TOO_LARGE'].includes(code))return res.status(409).json({code,message:'Relance impossible en l\'état.'});
+  logger.error('[OrgCampaign] Relance impossible',{error:code});
+  return res.status(503).json({code:'CAMPAIGN_UNAVAILABLE',message:'Service indisponible.'});
+ }
+});
 module.exports=router;
 module.exports.estimateRequest=estimateRequest;

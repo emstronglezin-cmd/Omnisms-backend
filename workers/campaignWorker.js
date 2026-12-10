@@ -22,12 +22,19 @@ function createCampaignWorker({db,queue=queueService,provider=createProvider(),s
  async function loadPrepared(_db,ids){
   const campaign=db.collection('organizations').doc(ids.orgId).collection('campaigns').doc(ids.campaignId),ref=campaign.collection('recipients').doc(ids.contactId);
   const [doc,camp]=await Promise.all([ref.get(),campaign.get()]);if(!doc.exists||!camp.exists)return null;
-  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments,phoneHash:data.preparedPhoneHash,channelPolicy:camp.data().channelPolicy};
+  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments,phoneHash:data.preparedPhoneHash,channelPolicy:camp.data().channelPolicy,campaignStatus:camp.data().status};
+ }
+ // Campagne fermée : le destinataire encore « queued » passe à « cancelled »
+ // (compté dans counts.cancelled au moment de l'annulation — pas de contre).
+ async function finalizeCancelledRecipient(_db,x){
+  const ref=db.collection('organizations').doc(x.orgId).collection('campaigns').doc(x.campaignId).collection('recipients').doc(x.contactId);
+  await db.runTransaction(async tx=>{const s=await tx.get(ref);if(s.exists&&(s.data()||{}).status==='queued')tx.update(ref,{status:'cancelled',updatedAt:new Date().toISOString()});});
  }
  async function process(job){
   const ids=job?.data;if(!validIds(ids))throw Object.assign(new Error('Invalid task references'),{code:'INVALID_REFERENCE'});
   return processTask({db,ids,workerId:instanceId,outbox,throttle,loadPrepared,now:clock,
    dispatch:input=>dispatchSms({...input,sendOnce:message=>provider.send(message)}),finalize:finalizeRecipient,
+   finalizeCancelled:finalizeCancelledRecipient,
    deliverInApp:input=>deliverApp({...input,sendPush}),
    readApp:async(_db,x)=>{const snap=await db.collection('messages').doc(x.messageId).get();if(!snap.exists||snap.data().orgId!==x.orgId||snap.data().campaignId!==x.campaignId)throw Error('App message mismatch');return snap.data().status==='seen';},
    completeCampaign:async(_db,x)=>{const snap=await db.collection('organizations').doc(x.orgId).collection('campaigns').doc(x.campaignId).get();if(!snap.exists)throw Error('Campaign missing');if(snap.data().channelPolicy==='app_only')return;return credits.close(db,x);}});
@@ -59,19 +66,23 @@ function createCampaignWorker({db,queue=queueService,provider=createProvider(),s
  async function recoverDue({limit=50}={}){
   if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new TypeError('Invalid recovery limit');
   const time=clock(),collection=db.collection('org_campaign_outbox');
-  const [pending,expired]=await Promise.all([
-   collection.where('status','==','pending').where('availableAt','<=',time).orderBy('availableAt').limit(limit).get(),
-   collection.where('status','==','leased').where('leaseUntil','<=',time).orderBy('leaseUntil').limit(limit).get(),
+  // Requêtes mono-champ (index automatique) + filtrage mémoire : la découverte
+  // fonctionne même sans les index composites (status+time) non déployés.
+  const [pending,leased]=await Promise.all([
+   collection.where('status','==','pending').limit(limit).get(),
+   collection.where('status','==','leased').limit(limit).get(),
   ]);
+  const duePending=pending.docs.filter(d=>{const v=d.data()||{};return Number.isSafeInteger(v.availableAt)&&v.availableAt<=time;});
+  const dueExpired=leased.docs.filter(d=>{const v=d.data()||{};return Number.isSafeInteger(v.leaseUntil)&&v.leaseUntil<=time;});
   let queued=0;
-  for(const doc of [...pending.docs,...expired.docs]){
+  for(const doc of [...duePending,...dueExpired]){
    const item=doc.data();if(!validIds(item)||doc.id!==outbox.idFor(item.orgId,item.campaignId,item.contactId))continue;
    const ids={orgId:item.orgId,campaignId:item.campaignId,contactId:item.contactId};
    // Never put private recipient content or numbers in Redis job payloads.
    const delivery=await queue.addJob(NAME,ids,{jobId:'org-'+crypto.randomUUID(),attempts:1,removeOnComplete:true});
    if(delivery.queued||delivery.inline)queued++;
   }
-  return {discovered:pending.docs.length+expired.docs.length,queued};
+  return {discovered:duePending.length+dueExpired.length,queued};
  }
  return {start,stopRecovery,process,schedule,recoverDue};
 }

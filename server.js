@@ -349,6 +349,16 @@ app.use('/api/transcription', transcriptionRoutes);
 /* ── SMS Gateway Z Fold2 webhooks entrants (principal) ───── */
 app.use('/api/webhooks', smsGatewayInboundRoutes);
 
+/* ── Organisations (API RBAC isolée : CRUD, contacts, listes, modèles,
+      campagnes, crédits, stats — les envois restent verrouillés par
+      ORG_CAMPAIGN_SEND_ENABLED et le checkout exige un catalogue serveur) ── */
+app.use('/api/orgs', require('./routes/orgApi'));
+
+/* ── Webhooks organisation (authentification HMAC stricte, fail-closed :
+      503 si le secret est absent, 401 si la signature est invalide) ── */
+app.use('/api/webhooks', require('./routes/orgSmsDeliveryWebhook'));  // DLR fournisseur → reçus org
+app.use('/api/webhooks', require('./routes/orgPaymentWebhook'));      // confirmation crédits org (SaaSPay)
+
 /* ── SaaSPay payments (nouveau — remplace LeekPay) ────────── */
 app.use('/api/payment', leekPayLimiter, saasPayRoutes);
 app.use('/api/payment', leekPayLimiter, leekPayRoutes);  // backward compat — garder pendant transition
@@ -398,6 +408,11 @@ app.get('/api/status', (_req, res) => {
     smsProvider: (() => { try { return require('./services/smsProvider').getProviderStatus().activeProvider; } catch (_) { return 'none'; } })(),
     redis    : process.env.REDIS_URL ? 'CONFIGURED' : 'memory-fallback',
     socketio : 'ACTIVE',
+    orgs     : {
+      api    : 'MOUNTED',
+      campaignSend: String(process.env.ORG_CAMPAIGN_SEND_ENABLED || '').trim().toLowerCase() === 'true' ? 'ENABLED' : 'DISABLED',
+      campaignWorker: orgCampaignWorker ? 'ACTIVE' : 'off',
+    },
     queue,
     time     : new Date().toISOString(),
   });
@@ -561,6 +576,25 @@ try {
   logger.warn('[Worker] Could not start SMS worker.', { error: err.message });
 }
 
+/* ── Worker campagnes organisation (outbox durable + BullMQ/inline) ──
+   Traite les tâches publiées (publishCampaign) : app puis SMS, annulation,
+   reprise des échecs, bornes de débit. Le drapeau reste explicite pour ne
+   jamais démarrer d'envois organisation sur un environnement non configuré. */
+let orgCampaignWorker = null;
+try {
+  if (String(process.env.ORG_CAMPAIGN_WORKER_ENABLED || 'false').trim().toLowerCase() === 'true') {
+    const { createCampaignWorker } = require('./workers/campaignWorker');
+    orgCampaignWorker = createCampaignWorker({ db: require('./config/firebase') });
+    orgCampaignWorker.start();
+    logger.info('[Worker] Org campaign worker started (outbox durable, recovery 30s).');
+  } else {
+    logger.info('[Worker] Org campaign worker disabled (ORG_CAMPAIGN_WORKER_ENABLED!=true).');
+  }
+} catch (err) {
+  orgCampaignWorker = null;
+  logger.warn('[Worker] Could not start org campaign worker.', { error: err.message });
+}
+
 /* ── Diagnostic fournisseur SMS au démarrage (logs sûrs, jamais de secret) ── */
 try {
   const smsGateway = require('./services/smsGateway');
@@ -630,6 +664,7 @@ function gracefulShutdown(signal) {
   isShuttingDown = true;
   logger.info(`Signal ${signal} received — graceful shutdown…`);
 
+  try { if (orgCampaignWorker) orgCampaignWorker.stopRecovery(); } catch (_) {}
   if (io) {
     io.close(() => logger.info('[Socket.IO] Closed.'));
   }
