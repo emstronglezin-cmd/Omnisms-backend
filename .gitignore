@@ -16,3 +16,14 @@ functions/omnisms-b98c5-firebase-adminsdk-fbsvc-c49b735d46.json
 
 # Fichiers uploadés en runtime (audio/images éphémères — jamais commités)
 uploads/
+
+# Local environment exports and editor/backup copies (never commit secrets)
+env.save
+.env*.save
+.env*.bak
+.env*.backup*
+server.js.bak*
+server.js.safe
+server.js.save
+server.js.backup-*
+*.lnk
