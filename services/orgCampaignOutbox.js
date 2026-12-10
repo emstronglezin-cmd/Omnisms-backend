@@ -20,7 +20,9 @@ async function acquire(db,ids,{workerId,now=Date.now(),leaseMs=60000,maxAttempts
  if(!Number.isSafeInteger(v.attempts)||v.attempts<0||!Number.isSafeInteger(v.availableAt)||!Number.isSafeInteger(v.leaseUntil))throw Object.assign(new Error('Invalid task state'),{code:'INVALID_TASK'});
  if(v.status==='pending'&&v.availableAt>now)return{acquired:false,reason:'NOT_DUE'};
  if(v.status==='leased'&&v.leaseUntil>now)return{acquired:false,reason:'LEASED'};
- if(v.status!=='pending'&&v.status!=='leased')return{acquired:false,reason:'TERMINAL'};
+ // A crashed worker may have sent externally. Never reacquire blindly.
+ if(v.status==='leased'){tx.update(ref,{status:'uncertain',leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{acquired:false,reason:'LEASE_EXPIRED_UNCERTAIN'};}
+ if(v.status!=='pending')return{acquired:false,reason:'TERMINAL'};
  if(v.attempts>=maxAttempts){tx.update(ref,{status:'failed',leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{acquired:false,reason:'RETRY_EXHAUSTED'};}
  tx.update(ref,{status:'leased',leaseOwner:workerId,leaseId,leaseUntil:now+leaseMs,attempts:v.attempts+1,updatedAt:new Date(now).toISOString()});return{acquired:true,leaseId,attempt:v.attempts+1};});
 }
@@ -29,6 +31,7 @@ async function finish(db,ids,{workerId,leaseId,outcome,now=Date.now(),retryDelay
  return db.runTransaction(async tx=>{const snap=await tx.get(ref);if(!snap.exists)return{updated:false,reason:'MISSING'};const task=snap.data();
  // A stale worker cannot complete a task after its lease was taken over.
  if(task.status!=='leased'||task.leaseOwner!==workerId||task.leaseId!==leaseId||task.leaseUntil<=now)return{updated:false,reason:'LEASE_LOST'};
+ // retry is only valid when the caller can prove no external send occurred.
  const status=outcome==='retry'?'pending':outcome;
  tx.update(ref,{status,availableAt:outcome==='retry'?now+retryDelayMs:task.availableAt,leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{updated:true,status};});
 }
