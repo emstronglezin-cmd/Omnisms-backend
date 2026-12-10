@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('assert'),express=require('express'),http=require('http');
+const rows=[{status:'done',sentAt:'2026-04-02T00:00:00.000Z',listIds:['l1','l2'],counts:{sentApp:1,sentSms:2,delivered:2},consumedCredits:2},{status:'done',sentAt:'2026-04-03T00:00:00.000Z',listIds:['l1'],counts:{sentApp:0,sentSms:1,delivered:1},consumedCredits:1},{status:'draft',sentAt:'2026-04-02T00:00:00.000Z'}];
+function makeQuery(conditions=[]){return{where:(field,op,v)=>makeQuery([...conditions,[field,op,v]]),orderBy:()=>makeQuery(conditions),limit:()=>({get:async()=>({docs:rows.filter(row=>conditions.every(([field,op,value])=>op==='=='?row[field]===value:op==='>='?row[field]>=value:row[field]<=value)).map(row=>({data:()=>row}))})})};}
+const role=()=> (req,res,next)=>{if(!req.headers.authorization)return res.status(401).json({code:'UNAUTHENTICATED'});req.orgRef={collection:()=>makeQuery()};next();};const key=require.resolve('../middleware/requireOrgRole');require.cache[key]={id:key,filename:key,loaded:true,exports:role};
+const app=express();app.use('/api/orgs/:orgId/stats',require('../routes/orgStats'));const server=http.createServer(app);
+(async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const root=`http://127.0.0.1:${server.address().port}/api/orgs/o/stats`;const query='?from=2026-04-01T00:00:00Z&to=2026-04-04T00:00:00Z';
+ let r=await fetch(root+query);assert.equal(r.status,401);r=await fetch(root+query,{headers:{authorization:'u'}});const body=await r.json();assert.equal(r.status,200);assert.equal(body.campaignsSent,2);assert.equal(body.sentSms,3);assert.equal(body.deliveryRate,0.75);assert.equal(body.creditsConsumed,3);assert.deepEqual(body.topLists[0],{listId:'l1',count:2});
+ r=await fetch(root+'?from=bad&to=bad',{headers:{authorization:'u'}});assert.equal(r.status,400);console.log('Organization stats: PASS (campaign-only aggregation, range, auth; simulated)');
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close(()=>process.exit(process.exitCode||0)));
