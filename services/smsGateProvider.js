@@ -273,6 +273,11 @@ async function sendSMS(p = {}) {
         body   : JSON.stringify(payload),
       });
 
+      // The organization opt-in must never POST a second time, including on
+      // authentication errors. Preserve the historical recovery for others.
+      if (out.status === 401 && singleAttempt) {
+        return { success: false, provider: 'smsgate', statusCode: 401, error: 'AUTH_REJECTED' };
+      }
       if (out.status === 401) lastRejection = 401;
       if (out.status === 401 && cfg().authMode !== 'basic') {
         // 401 sur /messages : le jeton JWT est refusé par le serveur.
