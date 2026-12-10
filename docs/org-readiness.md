@@ -54,3 +54,9 @@ Ces tests utilisent des mocks en mémoire. Ils ne vérifient ni transactions Fir
 - L'import CSV isolé traite au plus 500 lignes de façon synchrone ; au-delà il refuse sans écriture tant qu'un worker durable n'est pas intégré. En cas de panne durant un import, les lignes déjà enregistrées restent présentes et le rapport indique le nombre importé.
 - L'outbox et le limiteur sont expérimentaux, non branchés. Une expiration de bail ne prouve pas qu'un envoi n'a pas eu lieu : une reprise ne doit jamais renvoyer automatiquement sans réconciliation du résultat fournisseur. Le limiteur couvre uniquement les futurs envois organisation qui l'appelleraient, pas le trafic individuel existant ; il suppose des horloges synchronisées.
 - Les routes organisation restent non montées, les index non déployés et l'ensemble non validé sur Firestore ou fournisseurs réels. Aucune mise en production n'est revendiquée.
+
+### Travaux complémentaires non activés
+
+- `orgCampaignWorker` compose expérimentalement un bail, un limiteur et un dispatch injecté. Il n'est pas enregistré dans BullMQ : découverte/reprise durable, annulation, compteurs, push et réconciliation restent à intégrer. Aucun travail n'est automatiquement exécuté par ce module.
+- `orgCreditCatalog` valide un catalogue JSON strict et sans tarifs par défaut ; `orgPaymentSettlement` propose une écriture transactionnelle idempotente après confirmation supposée authentique. Aucun endpoint n'appelle ces fonctions : l'authentification fournisseur, la création et le rapprochement des paiements restent à raccorder. Ne jamais transmettre directement une confirmation issue d'un client ou d'un webhook non authentifié.
+- `orgDeliveryReceipt` ne fait qu'une transition locale idempotente liée à l'identifiant du message. Il manque l'authentification du webhook, le mapping fournisseur fiable et la mise à jour atomique des compteurs : il ne doit pas être exposé.
