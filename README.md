@@ -255,3 +255,13 @@ Une panne du stockage objet peut également entraîner ce repli : ne pas compter
 sur une conservation durable tant que l'intégration n'est pas configurée et
 vérifiée. La régression du contrôleur de paiement historique se lance aussi
 avec `TEST_LEGACY_PAYMENT=1 node test/payment-amount-v13-tests.js`.
+
+### Organisations — état expérimental
+
+Le contrat cible est dans `docs/openapi-orgs.yaml` et le suivi des blocages dans
+`docs/org-readiness.md`. Les nouvelles routes ne sont **pas montées** : ne pas
+les considérer comme disponibles en production. `DEFAULT_PHONE_REGION` règle
+la validation des numéros organisation ; `SMS_PROVIDER` ne concerne que le
+nouvel adaptateur isolé, dont le mode `aggregator` est volontairement désactivé.
+Les temporisations de campagne proposées dans `.env.example` ne sont pas
+encore branchées à un worker. Aucun paiement de pack n'est activé par défaut.
