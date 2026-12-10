@@ -14,6 +14,12 @@ const provider=require('../services/smsGateProvider');
  result=await provider.sendSMS({to:'+22670000000',text:'example',messageId:'org-401-test',singleAttempt:true});
  assert.equal(posts,1);assert.equal(result.statusCode,401);
  process.env.SMSGATE_AUTH_MODE='basic';
+ for(const status of [429,500,503]){
+  calls=0;provider._setFetchImplForTests(async()=>{calls++;return {ok:false,status,text:async()=>JSON.stringify({error:'simulated'})};});
+  result=await provider.sendSMS({to:'+22670000000',text:'example',messageId:'org-status-'+status,singleAttempt:true});
+  assert.equal(calls,1);assert.equal(result.success,false);assert.equal(result.statusCode,status);
+  if(status>=500)assert.equal(result.ambiguous,true);
+ }
  calls=0;
  provider._setFetchImplForTests(async()=>{calls++;if(calls===1)throw Error('simulated network failure');return {ok:true,status:201,text:async()=>JSON.stringify({id:'fake-gateway-id'})};});
  result=await provider.sendSMS({to:'+22670000000',text:'example',messageId:'old-client-test'});

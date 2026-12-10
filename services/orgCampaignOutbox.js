@@ -41,6 +41,8 @@ async function finish(db,ids,{workerId,leaseId,outcome,now=Date.now(),retryDelay
  if(task.status!=='leased'||task.leaseOwner!==workerId||task.leaseId!==leaseId||task.leaseUntil<=now)return{updated:false,reason:'LEASE_LOST'};
  // retry is only valid when the caller can prove no external send occurred.
  const status=outcome==='retry'?'pending':outcome;
- tx.update(ref,{status,availableAt:outcome==='retry'?now+retryDelayMs:task.availableAt,leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{updated:true,status};});
+ if(!Number.isSafeInteger(task.attempts)||task.attempts<1)throw Object.assign(new Error('Invalid task state'),{code:'INVALID_TASK'});
+ // A proven pre-send deferral (e.g. throttle) must not exhaust the send budget.
+ tx.update(ref,{status,attempts:outcome==='retry'?task.attempts-1:task.attempts,availableAt:outcome==='retry'?now+retryDelayMs:task.availableAt,leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{updated:true,status};});
 }
 module.exports={enqueue,acquire,finish,ownsLease,idFor};

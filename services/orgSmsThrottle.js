@@ -9,7 +9,7 @@ function configuredLimit() {
 }
 /** Reserve a global slot before contacting the gateway. A failed send does not
  * return its slot, so failure/retry bursts cannot exceed the configured rate.
- * Clock synchronization between servers is required. Not wired to workers yet. */
+ * Clock synchronization between servers is required. Used by the organization worker only. */
 async function reserveSlot(db,{now=Date.now(),limit=configuredLimit()}={}){
  if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(limit)||limit<1||limit>1000)throw Object.assign(new Error('Invalid throttle arguments'),{code:'INVALID_SMS_RATE'});
  const ref=db.collection('system').doc('org_sms_rate');

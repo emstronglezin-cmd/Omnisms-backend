@@ -14,5 +14,11 @@ const db={collection:name=>({doc:id=>({id,path:name+'/'+id})}),runTransaction(fn
  const other={orgId:'o',campaignId:'c',contactId:'r2'};await outbox.enqueue(db,other,{availableAt:1000});const fresh=await outbox.acquire(db,other,{workerId:'w',now:1000,leaseMs:1000});
  assert.equal((await outbox.finish(db,other,{workerId:'w',leaseId:'stale',outcome:'done',now:1001})).reason,'LEASE_LOST');
  assert.equal((await outbox.finish(db,other,{workerId:'w',leaseId:fresh.leaseId,outcome:'uncertain',now:1001})).status,'uncertain');
+ const deferred={orgId:'o',campaignId:'c',contactId:'r3'};await outbox.enqueue(db,deferred,{availableAt:1000});
+ for(let i=0;i<8;i++){
+  const time=1000+i*1000, l=await outbox.acquire(db,deferred,{workerId:'w',now:time,leaseMs:1000,maxAttempts:1});assert.equal(l.acquired,true);
+  assert.equal((await outbox.finish(db,deferred,{workerId:'w',leaseId:l.leaseId,outcome:'retry',now:time+1,retryDelayMs:999})).status,'pending');
+ }
+
  console.log('Campaign outbox: PASS (deduplication, bounded leases, stale worker, uncertain result; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1});
