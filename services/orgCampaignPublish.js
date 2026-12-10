@@ -45,8 +45,10 @@ async function publishCampaign(db,{orgId,campaignId,actorUid}){
    const p=contact.data();
    if(typeof p.phoneE164!=='string'||digestPhone(p.phoneE164)!==item.preparedPhoneHash||p.optedOut===true||(stop.exists&&stop.data().optedOut===true)||renderBody(current.body,p)!==item.preparedMessage||segmentsForText(item.preparedMessage).segments!==item.preparedSegments)throw fail('RECIPIENT_CHANGED');
   }
+  // A draft cannot legitimately have any previous reservation: accepting one
+  // could publish against partially consumed or orphaned credits.
+  if(r.exists)throw fail('RESERVATION_CONFLICT');
   if(plan.worstCaseCredits>0)credits.reserveInTransaction(db,tx,{orgId,campaignId,credits:plan.worstCaseCredits},b,r);
-  else if(r.exists)throw fail('RESERVATION_CONFLICT');
   const now=new Date(),at=now.toISOString();
   plan.recipients.forEach((item,i)=>{
    tx.create(refs[i].recipient,{...item,status:'queued',createdAt:at,updatedAt:at});
