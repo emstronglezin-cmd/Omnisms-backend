@@ -36,6 +36,6 @@ async function buildCampaignPlan(db,orgRef,{body,listIds,channelPolicy}){
    recipients.push({contactId:c.id,preparedPhoneHash:digestPhone(c.phoneE164),preparedMessage:message,preparedSegments:segments});
   }
  }
- return{recipients,optedOut,invalid,worstCaseCredits,probableCredits};
+ return{recipients,optedOut,invalid,worstCaseCredits,probableCredits,listContents:lists.map(s=>JSON.stringify(s.data()))};
 }
 module.exports={buildCampaignPlan};

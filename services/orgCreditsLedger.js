@@ -32,24 +32,30 @@ function ledgerEntry(db, type, orgId, campaignId, extra = '') {
 function record(orgId, type, delta, reference, balanceAfter, extra = {}) {
   return { ownerType:'org', ownerId:orgId, type, delta, reference, balanceAfter, createdAt:new Date().toISOString(), ...extra };
 }
-async function reserve(db, {orgId,campaignId,credits}) {
+// Caller must read all Firestore documents before invoking this writer.
+function reserveInTransaction(db,tx,{orgId,campaignId,credits},account,reservation) {
   validateAmount(credits);
-  const refs=accountRefs(db,orgId,campaignId), entry=ledgerEntry(db,'RESERVATION',orgId,campaignId);
-  return db.runTransaction(async tx => {
+  const refs=accountRefs(db,orgId,campaignId),entry=ledgerEntry(db,'RESERVATION',orgId,campaignId);
+  const current=state(account,orgId);
+  if(reservation.exists){
+    const r=reservation.data();
+    if(r.orgId!==orgId||r.campaignId!==campaignId||r.total!==credits||r.status!=='open')throw Object.assign(new Error('Reservation conflict'),{code:'RESERVATION_CONFLICT'});
+    return {alreadyDone:true,available:current.available};
+  }
+  if(current.available<credits)throw Object.assign(new Error('Insufficient credits'),{code:'INSUFFICIENT_CREDITS'});
+  if(!Number.isSafeInteger(current.reserved+credits))throw Object.assign(new Error('Credit overflow'),{code:'ACCOUNT_CONFLICT'});
+  const next=current.available-credits,now=new Date().toISOString();
+  tx.set(refs.balance,{ownerType:'org',ownerId:orgId,balance:next,reserved:current.reserved+credits,updatedAt:now},{merge:true});
+  tx.create(refs.reservation,{orgId,campaignId,total:credits,remaining:credits,consumed:0,status:'open',createdAt:now,updatedAt:now});
+  tx.create(entry,record(orgId,'RESERVATION',-credits,campaignId,next));
+  return {alreadyDone:false,available:next};
+}
+async function reserve(db,{orgId,campaignId,credits}) {
+  validateAmount(credits);
+  const refs=accountRefs(db,orgId,campaignId);
+  return db.runTransaction(async tx=>{
     const [account,reservation]=await Promise.all([tx.get(refs.balance),tx.get(refs.reservation)]);
-    const current=state(account,orgId);
-    if (reservation.exists) {
-      const r=reservation.data();
-      if (r.orgId!==orgId || r.campaignId!==campaignId || r.total!==credits) throw Object.assign(new Error('Reservation conflict'),{code:'RESERVATION_CONFLICT'});
-      return {alreadyDone:true,available:current.available};
-    }
-    if (current.available<credits) throw Object.assign(new Error('Insufficient credits'),{code:'INSUFFICIENT_CREDITS'});
-    if (!Number.isSafeInteger(current.reserved + credits)) throw Object.assign(new Error('Credit overflow'),{code:'ACCOUNT_CONFLICT'});
-    const next=current.available-credits, now=new Date().toISOString();
-    tx.set(refs.balance,{ownerType:'org',ownerId:orgId,balance:next,reserved:current.reserved+credits,updatedAt:now},{merge:true});
-    tx.create(refs.reservation,{orgId,campaignId,total:credits,remaining:credits,consumed:0,status:'open',createdAt:now,updatedAt:now});
-    tx.create(entry,record(orgId,'RESERVATION',-credits,campaignId,next));
-    return {alreadyDone:false,available:next};
+    return reserveInTransaction(db,tx,{orgId,campaignId,credits},account,reservation);
   });
 }
 async function capture(db, {orgId,campaignId,recipientId,credits,requireClaimed = false}) {
@@ -97,4 +103,4 @@ async function close(db, {orgId,campaignId}) {
   });
 }
 function reservationRef(db, orgId, campaignId) { return accountRefs(db, orgId, campaignId).reservation; }
-module.exports = {reserve,capture,close,reservationRef};
+module.exports = {reserve,reserveInTransaction,capture,close,reservationRef};

@@ -85,6 +85,19 @@ router.get('/:campaignId/recipients',async(req,res)=>{
  try{const campaign=req.orgRef.collection('campaigns').doc(req.params.campaignId);const record=await campaign.get();if(!record.exists)return res.status(404).json({code:'CAMPAIGN_NOT_FOUND',message:'Campagne introuvable.'});
  let q=campaign.collection('recipients');if(req.query.status)q=q.where('status','==',req.query.status);q=q.orderBy(firestore.FieldPath.documentId()).limit(p.n+1);if(p.cursor)q=q.startAfter(p.cursor);const snap=await q.get(),page=snap.docs.slice(0,p.n);return res.json({items:page.map(d=>({contactId:d.id,...d.data()})),nextCursor:snap.docs.length>p.n?page[page.length-1].id:null});}catch(err){return failure(res,err);}
 });
-for(const action of ['send','cancel','retry-failed'])router.post(`/:campaignId/${action}`,(_req,res)=>res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'}));
+router.post('/:campaignId/send',async(req,res)=>{
+ if(String(process.env.ORG_CAMPAIGN_SEND_ENABLED||'').toLowerCase()!=='true')return res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'});
+ try{
+  const result=await require('../services/orgCampaignPublish').publishCampaign(db,{orgId:req.org.id,campaignId:req.params.campaignId,actorUid:req.user.uid});
+  return res.status(result.alreadyDone?200:202).json(result);
+ }catch(err){
+  const code=err.code||'CAMPAIGN_UNAVAILABLE';
+  if(code==='FORBIDDEN')return res.status(403).json({code,message:'Rôle insuffisant.'});
+  if(['CAMPAIGN_NOT_FOUND','LIST_NOT_FOUND'].includes(code))return res.status(404).json({code,message:'Ressource introuvable.'});
+  if(['INSUFFICIENT_CREDITS','INVALID_CAMPAIGN_STATE','CAMPAIGN_CHANGED','LIST_CHANGED','RECIPIENT_CHANGED','NO_ELIGIBLE_RECIPIENTS','ATOMIC_CAMPAIGN_LIMIT'].includes(code))return res.status(409).json({code,message:'Campagne non publiée.'});
+  return failure(res,err);
+ }
+});
+for(const action of ['cancel','retry-failed'])router.post(`/:campaignId/${action}`,(_req,res)=>res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'}));
 module.exports=router;
 module.exports.estimateRequest=estimateRequest;
