@@ -344,6 +344,7 @@ async function getCheckoutStatus(checkoutId) {
 
   return {
     checkoutId   : data?.id           || checkoutId,
+    providerCheckoutId: data?.id || data?.checkout_id || null,
     status       : data?.status       || 'unknown',
     amount       : data?.amount       || 0,
     currency     : data?.currency     || null,

@@ -60,6 +60,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 /* ── ENV ── */
 delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET='unit-test-secret-not-for-production-123456789';
 process.env.ADMIN_KEY = 'test-admin-key-1234';
 
 /* ── MOCK Firestore (sans _stub : les routes testent !db._stub) ── */
@@ -149,9 +150,11 @@ let baseUrl = '';
 function req(method, p, body, headers = {}) {
   return new Promise((resolve, reject) => {
     const data = body ? JSON.stringify(body) : null;
+    const uid=p==='/api/payment/leekpay'?body?.userId:null;
+    const auth=uid?{authorization:'Bearer '+require('jsonwebtoken').sign({uid},process.env.JWT_SECRET)}:{};
     const r = http.request(baseUrl + p, {
       method,
-      headers: { 'content-type': 'application/json', ...(data ? { 'content-length': Buffer.byteLength(data) } : {}), ...headers },
+      headers: { 'content-type': 'application/json', ...(data ? { 'content-length': Buffer.byteLength(data) } : {}), ...auth, ...headers },
     }, (res) => {
       let buf = '';
       res.on('data', c => buf += c);

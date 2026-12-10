@@ -37,6 +37,7 @@
  */
 
 const express    = require('express');
+const paymentAuth = require('../middleware/firebaseAuth');
 const router     = express.Router();
 const controller = require('../controllers/saaspayController');
 const { logger } = require('../middleware/logger');
@@ -87,7 +88,7 @@ function webhookLogger(req, res, next) {
  *     "expiresAt"   : "2026-01-16T12:00:00Z"
  *   }
  */
-router.post('/leekpay', controller.createPayment);
+router.post('/leekpay', paymentAuth, controller.createPayment);
 
 // ══════════════════════════════════════════════════════════════
 //  ROUTE 2 : POST /api/payment/webhook/saaspay
@@ -193,7 +194,7 @@ router.get('/status/:transactionId', controller.getPaymentStatus);
  *     "paymentMethod": "leekpay"
  *   }
  */
-router.get('/user-status', controller.getUserPremiumStatus);
+router.get('/user-status', paymentAuth, controller.getUserPremiumStatus);
 
 // ══════════════════════════════════════════════════════════════
 //  ROUTE 5 : POST /api/payment/poll/:checkoutId

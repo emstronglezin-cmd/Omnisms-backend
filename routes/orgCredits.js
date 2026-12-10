@@ -33,8 +33,16 @@ router.get('/',async(req,res)=>{
   const last=page[page.length-1];return res.json({balance:data?.balance||0,reserved,history,nextCursor:snap.docs.length>limit?encodeCursor(last.data().createdAt,last.id):null});
  }catch(err){return error(res,err);}
 });
-router.post('/checkout',requireOrgRole(['admin']),[body('packId').isString().trim().isLength({min:1,max:100})],(req,res)=>{
- if(!validationResult(req).isEmpty())return res.status(400).json({code:'INVALID_INPUT',message:'Pack invalide.'});
- return res.status(503).json({code:'CHECKOUT_UNAVAILABLE',message:'Achat de crédits indisponible.'});
+router.post('/checkout',requireOrgRole(['admin']),[body('packId').isString().trim().matches(/^[A-Za-z0-9_-]{1,64}$/)],async(req,res)=>{
+ if(!validationResult(req).isEmpty()||Object.keys(req.body||{}).some(k=>k!=='packId'))return res.status(400).json({code:'INVALID_INPUT',message:'Pack invalide.'});
+ try{
+  const checkout=await require('../services/orgCheckout').createOrgCheckout({db,provider:require('../services/saaspay'),orgId:req.org.id,actorUid:req.user?.uid,packId:req.body.packId});
+  return res.status(201).json(checkout);
+ }catch(err){
+  if(err.code==='FORBIDDEN')return res.status(403).json({code:'INSUFFICIENT_ORG_ROLE',message:'Rôle insuffisant.'});
+  if(err.code==='PACK_NOT_FOUND')return res.status(404).json({code:'PACK_NOT_FOUND',message:'Pack introuvable.'});
+  logger.warn('[OrgCredits] Checkout indisponible',{code:err.code||'CHECKOUT_UNAVAILABLE'});
+  return res.status(503).json({code:'CHECKOUT_UNAVAILABLE',message:'Achat de crédits indisponible.'});
+ }
 });
 module.exports=router;

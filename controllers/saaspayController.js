@@ -16,7 +16,6 @@
  */
 
 const saaspay    = require('../services/saaspay');
-const jwt        = require('jsonwebtoken');
 const { logger } = require('../middleware/logger');
 
 /* ═══════════════════════════════════════════════════════════════
@@ -133,7 +132,10 @@ async function pollCheckoutStatus(checkoutId, userId, orderId, maxAttempts = 10,
    POST /api/payment/leekpay
 ══════════════════════════════════════════════════════════════════ */
 async function createPayment(req, res) {
-  const { userId, amount, currency, offerId = 'premium', phone, email, name } = req.body || {};
+  const { userId: requestedUserId, amount, currency, offerId = 'premium', phone, email, name } = req.body || {};
+  const userId=req.user?.uid;
+  if (!userId) return res.status(401).json({success:false,code:'UNAUTHENTICATED',error:'Authentification requise.'});
+  if (requestedUserId !== undefined && requestedUserId !== userId) return res.status(403).json({success:false,code:'IDENTITY_MISMATCH',error:'Identité invalide.'});
 
   if (!userId || typeof userId !== 'string' || userId.trim().length < 3) {
     return res.status(400).json({
@@ -840,24 +842,11 @@ async function getPaymentStatus(req, res) {
    GET /api/payment/user-status?userId=xxx
 ══════════════════════════════════════════════════════════════════ */
 async function getUserPremiumStatus(req, res) {
-  const userId = (req.query?.userId || req.body?.userId || '').trim();
-  if (!userId) {
-    return res.status(400).json({ success: false, error: 'userId requis.', code: 'MISSING_USER_ID' });
-  }
+  const userId = req.user?.uid;
+  if (!userId) return res.status(401).json({success:false,code:'UNAUTHENTICATED',error:'Authentification requise.'});
+  if (req.query?.userId && req.query.userId !== userId) return res.status(403).json({success:false,code:'IDENTITY_MISMATCH',error:'Identité invalide.'});
 
-  /* FIX sécurité (pentest v11 — MOYEN) : l'endpoint était anonyme et renvoyait la
-     référence financière (transactionId) de n'importe quel compte. Le statut
-     premium reste consultable ; transactionId n'est visible que du titulaire
-     (JWT valide correspondant). */
-  let callerUid = null;
-  const authHeader = req.headers.authorization || '';
-  if (authHeader) {
-    try {
-      const tok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-      const decoded = jwt.verify(tok, String(process.env.JWT_SECRET || ''), { algorithms: ['HS256'] });
-      callerUid = decoded.uid || decoded.userId || decoded.sub || null;
-    } catch (_) { callerUid = null; }
-  }
+  const callerUid = userId;
 
   try {
     const db   = require('../config/firebase');

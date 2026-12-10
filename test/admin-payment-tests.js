@@ -62,6 +62,7 @@ function assertEqual(actual, expected, message) {
 ═══════════════════════════════════════════════════════════════ */
 delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
 process.env.NODE_ENV           = 'test';
+process.env.JWT_SECRET='unit-test-secret-not-for-production-123456789';
 process.env.ADMIN_KEY          = 'test-admin-key-1234';
 delete process.env.ADMIN_UIDS;
 
@@ -255,13 +256,17 @@ let server = null;
 let baseUrl = '';
 
 function get(pathname, headers = {}) {
-  return fetch(baseUrl + pathname, { headers });
+  const uid=pathname.startsWith('/api/payment/user-status?')?new URL('http://test'+pathname).searchParams.get('userId'):null;
+  const auth=uid?{authorization:'Bearer '+require('jsonwebtoken').sign({uid},process.env.JWT_SECRET)}:{};
+  return fetch(baseUrl + pathname, { headers:{...auth,...headers} });
 }
 
 function postJson(pathname, body, headers = {}) {
+  const uid=/^\/api\/payment(?:-legacy)?\/leekpay$/.test(pathname)?body?.userId:null;
+  const auth=uid?{authorization:'Bearer '+require('jsonwebtoken').sign({uid},process.env.JWT_SECRET)}:{};
   return fetch(baseUrl + pathname, {
     method : 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: { 'Content-Type': 'application/json', ...auth, ...headers },
     body   : JSON.stringify(body ?? {}),
   });
 }
@@ -813,11 +818,19 @@ function paymentDoc(db, id) {
     assertEqual(body.code, 'INVALID_AMOUNT', 'code erreur');
   });
 
-  await test('P5c — userId absent → 400 MISSING_USER_ID', async () => {
+  await test('P5c — authentification absente → 401 NO_TOKEN', async () => {
     const res = await postJson('/api/payment/leekpay', {});
     const body = await jsonOf(res);
-    assertEqual(res.status, 400, 'statut HTTP');
-    assertEqual(body.code, 'MISSING_USER_ID', 'code erreur');
+    assertEqual(res.status, 401, 'statut HTTP');
+    assertEqual(body.code, 'NO_TOKEN', 'code erreur');
+  });
+
+  await test('P5e — identité fournie différente du JWT → refusée', async () => {
+    const token=require('jsonwebtoken').sign({uid:'authenticated-user'},process.env.JWT_SECRET);
+    const res=await postJson('/api/payment/leekpay',{userId:'another-user'},{authorization:'Bearer '+token});
+    assertEqual(res.status,403,'statut HTTP');assertEqual((await jsonOf(res)).code,'IDENTITY_MISMATCH','identité JWT seule');
+    const status=await get('/api/payment/user-status?userId=another-user',{authorization:'Bearer '+token});
+    assertEqual(status.status,403,'statut privé');
   });
 
   await test('P5d — utilisateur déjà Premium → 400 ALREADY_SUBSCRIBED', async () => {
@@ -1018,11 +1031,11 @@ function paymentDoc(db, id) {
     assertEqual(body.premium, true, 'utilisateur Premium');
   });
 
-  await test('P17 — GET /api/payment/user-status sans userId → 400 MISSING_USER_ID', async () => {
+  await test('P17 — GET /api/payment/user-status sans authentification → 401 NO_TOKEN', async () => {
     const res = await get('/api/payment/user-status');
     const body = await jsonOf(res);
-    assertEqual(res.status, 400, 'statut HTTP');
-    assertEqual(body.code, 'MISSING_USER_ID', 'code erreur');
+    assertEqual(res.status, 401, 'statut HTTP');
+    assertEqual(body.code, 'NO_TOKEN', 'code erreur');
   });
 
   await test('P18 — aucun secret dans les réponses HTTP de paiement', async () => {
