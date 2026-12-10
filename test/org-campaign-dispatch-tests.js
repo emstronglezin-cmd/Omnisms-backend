@@ -16,7 +16,7 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
  docs.set('organizations/o/campaigns/c/recipients/r',{status:'queued'});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:4});
- let sends=0; const input={db,orgId:'o',campaignId:'c',contactId:'r',message:'Hello',segments:2,sendOnce:async()=>{sends++;return {providerMessageId:'mock-1'};}};
+ let sends=0; const input={db,orgId:'o',campaignId:'c',contactId:'r',message:'a'.repeat(161),segments:2,sendOnce:async()=>{sends++;return {providerMessageId:'mock-1'};}};
  const results=await Promise.all([dispatchSms(input),dispatchSms(input)]);
  assert.equal(sends,1);assert(results.some(x=>x.state==='sent'));
  assert.equal((await dispatchSms(input)).state,'finished');

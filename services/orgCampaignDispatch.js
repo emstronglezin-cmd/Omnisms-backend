@@ -7,12 +7,14 @@
  */
 const crypto = require('crypto');
 const credits = require('./orgCreditsLedger');
+const { segmentsForText } = require('./orgCampaignEstimate');
 const digestPhone = phone => crypto.createHash('sha256').update(phone).digest('hex');
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 500 && !id.includes('/');
 
 async function dispatchSms({ db, orgId, campaignId, contactId, message, segments, sendOnce }) {
   if (![orgId,campaignId,contactId].every(validId) || typeof message !== 'string' || !message.trim() || !Number.isSafeInteger(segments) || segments <= 0 || typeof sendOnce !== 'function')
     throw Object.assign(new Error('Invalid dispatch'),{code:'INVALID_ARGUMENT'});
+  if (segmentsForText(message).segments !== segments) throw Object.assign(new Error('Segment mismatch'),{code:'INVALID_SEGMENTS'});
   const org = db.collection('organizations').doc(orgId);
   const campaign = org.collection('campaigns').doc(campaignId);
   const contact = org.collection('contacts').doc(contactId);
