@@ -6,6 +6,8 @@ const db={collection:name=>({doc:id=>({id,path:name+'/'+id})}),runTransaction(fn
  const created=await Promise.all([outbox.enqueue(db,ids,{availableAt:1000}),outbox.enqueue(db,ids,{availableAt:1000})]);assert.equal(created.filter(x=>x.alreadyDone).length,1);assert(!JSON.stringify([...records.values()]).includes('MUST_NOT_PERSIST'));
  assert.equal((await outbox.acquire(db,ids,{workerId:'w',now:999,leaseMs:1000})).reason,'NOT_DUE');
  const claims=await Promise.all([outbox.acquire(db,ids,{workerId:'w',now:1000,leaseMs:1000}),outbox.acquire(db,ids,{workerId:'w',now:1000,leaseMs:1000})]);assert.equal(claims.filter(x=>x.acquired).length,1);const first=claims.find(x=>x.acquired);
+ assert.equal(await outbox.ownsLease(db,ids,{workerId:'w',leaseId:first.leaseId,now:1001}),true);
+ assert.equal(await outbox.ownsLease(db,ids,{workerId:'w',leaseId:first.leaseId,now:2000}),false);
  const again=await outbox.acquire(db,ids,{workerId:'w',now:2001,leaseMs:1000});assert.equal(again.acquired,false);assert.equal(again.reason,'LEASE_EXPIRED_UNCERTAIN');
  assert.equal((await outbox.finish(db,ids,{workerId:'w',leaseId:first.leaseId,outcome:'done',now:2002})).reason,'LEASE_LOST');
  assert.equal((await outbox.acquire(db,ids,{workerId:'w',now:999999,leaseMs:1000})).reason,'TERMINAL');

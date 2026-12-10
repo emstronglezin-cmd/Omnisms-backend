@@ -4,28 +4,36 @@
  * campaign preparation, cancellation and provider reconciliation are complete.
  * All dependencies are injected; individual SMS workers are never used here.
  */
-async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, dispatch, now = () => Date.now(), leaseMs = 120000 }) {
-  if (!db || !ids || !outbox || !throttle || typeof loadPrepared !== 'function' || typeof dispatch !== 'function' || typeof now !== 'function') throw new TypeError('Missing worker dependencies');
+async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, dispatch, finalize, completeCampaign, now = () => Date.now(), leaseMs = 120000 }) {
+  if (!db || !ids || !outbox || !throttle || typeof loadPrepared !== 'function' || typeof dispatch !== 'function' || typeof finalize !== 'function' || typeof completeCampaign !== 'function' || typeof now !== 'function') throw new TypeError('Missing worker dependencies');
   const lease=await outbox.acquire(db,ids,{workerId,now:now(),leaseMs});
   if (!lease.acquired) return {status:'skipped',reason:lease.reason};
   const finish=async (outcome,options={})=>{
     const result=await outbox.finish(db,ids,{workerId,leaseId:lease.leaseId,outcome,now:now(),...options});
     return result.updated ? {status:result.status} : {status:'uncertain',reason:result.reason||'LEASE_LOST'};
   };
+  const finishRecipient=async status=>{
+    const counted=await finalize(db,{orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,status});
+    if (!counted || (!counted.updated && counted.reason!=='ALREADY_COUNTED')) return finish('uncertain');
+    if (['done','failed'].includes(counted.campaignStatus)) await completeCampaign(db,{orgId:ids.orgId,campaignId:ids.campaignId});
+    return finish(status==='failed'?'failed':'done');
+  };
   try {
     const prepared=await loadPrepared(db,ids);
-    if (!prepared || typeof prepared.message !== 'string' || !prepared.message.trim() || !Number.isSafeInteger(prepared.segments) || prepared.segments < 1) return finish('failed');
+    if (!prepared || typeof prepared.message !== 'string' || !prepared.message.trim() || !Number.isSafeInteger(prepared.segments) || prepared.segments < 1) return await finishRecipient('skipped_invalid');
     const slot=await throttle.reserveSlot(db,{now:now()});
     if (!slot.allowed) {
       if (!Number.isSafeInteger(slot.retryAfterMs) || slot.retryAfterMs < 1) return finish('failed');
       // No provider was called, so this retry is safe.
       return finish('retry',{retryDelayMs:slot.retryAfterMs});
     }
+    if (!await outbox.ownsLease(db,ids,{workerId,leaseId:lease.leaseId,now:now()})) return {status:'uncertain',reason:'LEASE_LOST'};
     const result=await dispatch({db,orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,message:prepared.message,segments:prepared.segments});
-    if (result && ['sent','finished','opted_out','invalid','missing','changed','not_sendable'].includes(result.state)) return finish('done');
-    if (result && result.state==='insufficient_reservation') return finish('failed');
-    // A crash, provider rejection or unknown state is not evidence of non-delivery.
-    return finish('uncertain');
+    const statuses={sent:'sent',finished:'sent',opted_out:'skipped_optout',invalid:'skipped_invalid',insufficient_reservation:'failed'};
+    const status=result && statuses[result.state];
+    if (!status) return finish('uncertain');
+    // Counter update is idempotent and must precede completing the outbox task.
+    return await finishRecipient(status);
   } catch (_) {
     return finish('uncertain');
   }

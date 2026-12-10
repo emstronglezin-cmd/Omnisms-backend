@@ -26,6 +26,14 @@ async function acquire(db,ids,{workerId,now=Date.now(),leaseMs=60000,maxAttempts
  if(v.attempts>=maxAttempts){tx.update(ref,{status:'failed',leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{acquired:false,reason:'RETRY_EXHAUSTED'};}
  tx.update(ref,{status:'leased',leaseOwner:workerId,leaseId,leaseUntil:now+leaseMs,attempts:v.attempts+1,updatedAt:new Date(now).toISOString()});return{acquired:true,leaseId,attempt:v.attempts+1};});
 }
+async function ownsLease(db,ids,{workerId,leaseId,now=Date.now()}={}){
+ const ref=key(db,ids);millis(now);
+ if(!valid(workerId)||!valid(leaseId))throw Object.assign(new Error('Invalid lease'),{code:'INVALID_LEASE'});
+ return db.runTransaction(async tx=>{
+  const snap=await tx.get(ref);if(!snap.exists)return false;
+  const task=snap.data();return task.status==='leased'&&task.leaseOwner===workerId&&task.leaseId===leaseId&&Number.isSafeInteger(task.leaseUntil)&&task.leaseUntil>now;
+ });
+}
 async function finish(db,ids,{workerId,leaseId,outcome,now=Date.now(),retryDelayMs=60000}={}){
  const ref=key(db,ids);millis(now);if(!valid(workerId)||!valid(leaseId)||!['done','uncertain','failed','retry'].includes(outcome)||!Number.isSafeInteger(retryDelayMs)||retryDelayMs<0||!Number.isSafeInteger(now+retryDelayMs))throw Object.assign(new Error('Invalid outcome'),{code:'INVALID_OUTCOME'});
  return db.runTransaction(async tx=>{const snap=await tx.get(ref);if(!snap.exists)return{updated:false,reason:'MISSING'};const task=snap.data();
@@ -35,4 +43,4 @@ async function finish(db,ids,{workerId,leaseId,outcome,now=Date.now(),retryDelay
  const status=outcome==='retry'?'pending':outcome;
  tx.update(ref,{status,availableAt:outcome==='retry'?now+retryDelayMs:task.availableAt,leaseOwner:null,leaseId:null,leaseUntil:0,updatedAt:new Date(now).toISOString()});return{updated:true,status};});
 }
-module.exports={enqueue,acquire,finish,idFor};
+module.exports={enqueue,acquire,finish,ownsLease,idFor};

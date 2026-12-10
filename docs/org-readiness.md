@@ -57,6 +57,6 @@ Ces tests utilisent des mocks en mémoire. Ils ne vérifient ni transactions Fir
 
 ### Travaux complémentaires non activés
 
-- `orgCampaignWorker` compose expérimentalement un bail, un limiteur et un dispatch injecté. Il n'est pas enregistré dans BullMQ : découverte/reprise durable, annulation, compteurs, push et réconciliation restent à intégrer. Aucun travail n'est automatiquement exécuté par ce module.
+- `workers/campaignWorker.js` compose BullMQ, outbox, limitation et garde SMS, avec compteurs transactionnels et reprise des tâches en attente. Il n’est pas démarré par le serveur. Un test utilise Redis/BullMQ local réels avec Firestore et fournisseur simulés ; préparation des campagnes, annulation, push, DLR et réconciliation fournisseur restent à intégrer et valider. Les index de reprise sont définis mais non déployés.
 - `orgCreditCatalog` valide un catalogue JSON strict et sans tarifs par défaut ; `orgPaymentSettlement` propose une écriture transactionnelle idempotente après confirmation supposée authentique. Aucun endpoint n'appelle ces fonctions : l'authentification fournisseur, la création et le rapprochement des paiements restent à raccorder. Ne jamais transmettre directement une confirmation issue d'un client ou d'un webhook non authentifié.
 - `orgDeliveryReceipt` ne fait qu'une transition locale idempotente liée à l'identifiant du message. Il manque l'authentification du webhook, le mapping fournisseur fiable et la mise à jour atomique des compteurs : il ne doit pas être exposé.
