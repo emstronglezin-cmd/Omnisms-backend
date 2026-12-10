@@ -1,0 +1,66 @@
+'use strict';
+/**
+ * Experimental single-recipient dispatch guard. This module is NOT mounted or
+ * scheduled. It does not supply throttling, campaign aggregation or a provider.
+ * The injected provider MUST do at most one transport attempt per call.
+ * Unknown outcomes stay blocked for reconciliation; they are never retried.
+ */
+const crypto = require('crypto');
+const credits = require('./orgCreditsLedger');
+const digestPhone = phone => crypto.createHash('sha256').update(phone).digest('hex');
+const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 500 && !id.includes('/');
+
+async function dispatchSms({ db, orgId, campaignId, contactId, message, segments, sendOnce }) {
+  if (![orgId,campaignId,contactId].every(validId) || typeof message !== 'string' || !message.trim() || !Number.isSafeInteger(segments) || segments <= 0 || typeof sendOnce !== 'function')
+    throw Object.assign(new Error('Invalid dispatch'),{code:'INVALID_ARGUMENT'});
+  const org = db.collection('organizations').doc(orgId);
+  const campaign = org.collection('campaigns').doc(campaignId);
+  const contact = org.collection('contacts').doc(contactId);
+  const recipient = campaign.collection('recipients').doc(contactId);
+  // The phone must be read first to address the global opt-out marker. The
+  // transaction re-checks it to reject concurrent edits before claiming.
+  const contactBefore = await contact.get();
+  const phone = contactBefore.exists ? contactBefore.data()?.phoneE164 : null;
+  if (typeof phone !== 'string' || !/^\+[1-9]\d{6,14}$/.test(phone)) return {state:'invalid'};
+  const optout = db.collection('org_phone_optouts').doc(digestPhone(phone));
+  const claim = await db.runTransaction(async tx => {
+    const [c,r,p,o] = await Promise.all([tx.get(campaign),tx.get(recipient),tx.get(contact),tx.get(optout)]);
+    if (!c.exists || !r.exists || !p.exists) return {state:'missing'};
+    const item=r.data();
+    if (item.dispatchState === 'accepted') return {state:'accepted',providerMessageId:item.providerMessageId};
+    if (item.dispatchState === 'finished') return {state:'finished'};
+    if (item.dispatchState === 'sending' || item.dispatchState === 'uncertain') return {state:'uncertain'};
+    if (c.data().status !== 'sending' || item.status !== 'queued') return {state:'not_sendable'};
+    if (p.data().phoneE164 !== phone) return {state:'changed'};
+    if (p.data().optedOut === true || (o.exists && o.data().optedOut === true)) return {state:'opted_out'};
+    tx.update(recipient,{dispatchState:'sending',updatedAt:new Date().toISOString()});
+    return {state:'claimed'};
+  });
+  if (!['claimed','accepted'].includes(claim.state)) return claim;
+  if (claim.state === 'claimed') {
+    let result;
+    try { result=await sendOnce({to:phone,body:message,clientRef:`${campaignId}:${contactId}`}); }
+    catch (_) { result={ambiguous:true}; }
+    if (!result || result.ambiguous || !result.providerMessageId) {
+      await db.runTransaction(async tx => {
+        const item=await tx.get(recipient);
+        if (item.exists && item.data().dispatchState === 'sending') tx.update(recipient,{dispatchState:'uncertain',updatedAt:new Date().toISOString()});
+      });
+      return {state:'uncertain'};
+    }
+    await db.runTransaction(async tx => {
+      const item=await tx.get(recipient);
+      if (!item.exists || item.data().dispatchState !== 'sending') throw Object.assign(new Error('Dispatch state conflict'),{code:'DISPATCH_CONFLICT'});
+      tx.update(recipient,{dispatchState:'accepted',providerMessageId:String(result.providerMessageId),updatedAt:new Date().toISOString()});
+    });
+  }
+  // Capture has its own deterministic ledger key. Re-running after a crash
+  // between capture and finalization cannot charge the recipient twice.
+  await credits.capture(db,{orgId,campaignId,recipientId:contactId,credits:segments});
+  await db.runTransaction(async tx => {
+    const item=await tx.get(recipient);
+    if (item.exists && item.data().dispatchState === 'accepted') tx.update(recipient,{dispatchState:'finished',status:'sent',channelUsed:'sms',updatedAt:new Date().toISOString()});
+  });
+  return {state:'sent'};
+}
+module.exports = {dispatchSms,digestPhone};
