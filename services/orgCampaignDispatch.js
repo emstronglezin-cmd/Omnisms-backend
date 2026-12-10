@@ -23,17 +23,25 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
   const phone = contactBefore.exists ? contactBefore.data()?.phoneE164 : null;
   if (typeof phone !== 'string' || !/^\+[1-9]\d{6,14}$/.test(phone)) return {state:'invalid'};
   const optout = db.collection('org_phone_optouts').doc(digestPhone(phone));
+  const reservation = credits.reservationRef(db,orgId,campaignId);
   const claim = await db.runTransaction(async tx => {
-    const [c,r,p,o] = await Promise.all([tx.get(campaign),tx.get(recipient),tx.get(contact),tx.get(optout)]);
+    const [c,r,p,o,budget] = await Promise.all([tx.get(campaign),tx.get(recipient),tx.get(contact),tx.get(optout),tx.get(reservation)]);
     if (!c.exists || !r.exists || !p.exists) return {state:'missing'};
     const item=r.data();
-    if (item.dispatchState === 'accepted') return {state:'accepted',providerMessageId:item.providerMessageId};
+    if (item.dispatchState === 'accepted') {
+      if (item.allocatedCredits !== segments) throw Object.assign(new Error('Dispatch credit conflict'),{code:'DISPATCH_CONFLICT'});
+      return {state:'accepted',providerMessageId:item.providerMessageId};
+    }
     if (item.dispatchState === 'finished') return {state:'finished'};
     if (item.dispatchState === 'sending' || item.dispatchState === 'uncertain') return {state:'uncertain'};
     if (c.data().status !== 'sending' || item.status !== 'queued') return {state:'not_sendable'};
     if (p.data().phoneE164 !== phone) return {state:'changed'};
     if (p.data().optedOut === true || (o.exists && o.data().optedOut === true)) return {state:'opted_out'};
-    tx.update(recipient,{dispatchState:'sending',updatedAt:new Date().toISOString()});
+    const allocation = budget.exists ? budget.data() : null;
+    const claimed = allocation?.claimed || 0;
+    if (!allocation || allocation.status !== 'open' || allocation.orgId !== orgId || allocation.campaignId !== campaignId || !Number.isSafeInteger(allocation.remaining) || !Number.isSafeInteger(claimed) || claimed < 0 || allocation.remaining - claimed < segments) return {state:'insufficient_reservation'};
+    tx.update(reservation,{claimed:claimed+segments,updatedAt:new Date().toISOString()});
+    tx.update(recipient,{dispatchState:'sending',allocatedCredits:segments,updatedAt:new Date().toISOString()});
     return {state:'claimed'};
   });
   if (!['claimed','accepted'].includes(claim.state)) return claim;
@@ -56,7 +64,7 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
   }
   // Capture has its own deterministic ledger key. Re-running after a crash
   // between capture and finalization cannot charge the recipient twice.
-  await credits.capture(db,{orgId,campaignId,recipientId:contactId,credits:segments});
+  await credits.capture(db,{orgId,campaignId,recipientId:contactId,credits:segments,requireClaimed:true});
   await db.runTransaction(async tx => {
     const item=await tx.get(recipient);
     if (item.exists && item.data().dispatchState === 'accepted') tx.update(recipient,{dispatchState:'finished',status:'sent',channelUsed:'sms',updatedAt:new Date().toISOString()});

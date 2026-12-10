@@ -21,9 +21,10 @@ function accountRefs(db, orgId, campaignId) {
 function state(snapshot, orgId) {
   if (!snapshot.exists) return { available:0, reserved:0 };
   const value = snapshot.data();
-  if (value.ownerType !== 'org' || value.ownerId !== orgId || !Number.isSafeInteger(value.balance) || !Number.isSafeInteger(value.reserved || 0) || value.balance < 0 || (value.reserved || 0) < 0)
+  const reserved = value.reserved === undefined ? 0 : value.reserved;
+  if (value.ownerType !== 'org' || value.ownerId !== orgId || !Number.isSafeInteger(value.balance) || !Number.isSafeInteger(reserved) || value.balance < 0 || reserved < 0)
     throw Object.assign(new Error('Account ownership or balance invalid'), {code:'ACCOUNT_CONFLICT'});
-  return { available:value.balance, reserved:value.reserved || 0 };
+  return { available:value.balance, reserved };
 }
 function ledgerEntry(db, type, orgId, campaignId, extra = '') {
   return db.collection('credit_ledger').doc(`org-${digest(type,orgId,campaignId,extra)}`);
@@ -43,6 +44,7 @@ async function reserve(db, {orgId,campaignId,credits}) {
       return {alreadyDone:true,available:current.available};
     }
     if (current.available<credits) throw Object.assign(new Error('Insufficient credits'),{code:'INSUFFICIENT_CREDITS'});
+    if (!Number.isSafeInteger(current.reserved + credits)) throw Object.assign(new Error('Credit overflow'),{code:'ACCOUNT_CONFLICT'});
     const next=current.available-credits, now=new Date().toISOString();
     tx.set(refs.balance,{ownerType:'org',ownerId:orgId,balance:next,reserved:current.reserved+credits,updatedAt:now},{merge:true});
     tx.create(refs.reservation,{orgId,campaignId,total:credits,remaining:credits,consumed:0,status:'open',createdAt:now,updatedAt:now});
@@ -50,7 +52,7 @@ async function reserve(db, {orgId,campaignId,credits}) {
     return {alreadyDone:false,available:next};
   });
 }
-async function capture(db, {orgId,campaignId,recipientId,credits}) {
+async function capture(db, {orgId,campaignId,recipientId,credits,requireClaimed = false}) {
   validateAmount(credits);
   if (!safeId(recipientId)) throw Object.assign(new Error('Invalid recipient'),{code:'INVALID_REFERENCE'});
   const refs=accountRefs(db,orgId,campaignId), entry=ledgerEntry(db,'CAPTURE',orgId,campaignId,recipientId);
@@ -63,11 +65,14 @@ async function capture(db, {orgId,campaignId,recipientId,credits}) {
     }
     if (!reservation.exists || reservation.data().status!=='open') throw Object.assign(new Error('Reservation unavailable'),{code:'RESERVATION_CLOSED'});
     const r=reservation.data();
-    if (r.orgId!==orgId || r.campaignId!==campaignId || !Number.isSafeInteger(r.remaining) || r.remaining<credits || current.reserved<credits)
+    if (r.orgId!==orgId || r.campaignId!==campaignId || !Number.isSafeInteger(r.remaining) || !Number.isSafeInteger(r.consumed) || r.consumed < 0 || !Number.isSafeInteger(r.consumed + credits) || r.remaining<credits || current.reserved<credits)
       throw Object.assign(new Error('Reservation balance invalid'),{code:'RESERVATION_CONFLICT'});
+    const claimed = r.claimed || 0;
+    if (!Number.isSafeInteger(claimed) || claimed < 0 || (requireClaimed && claimed < credits) || (!requireClaimed && r.remaining - claimed < credits))
+      throw Object.assign(new Error('Reserved allocation invalid'),{code:'RESERVATION_CONFLICT'});
     const now=new Date().toISOString();
     tx.update(refs.balance,{reserved:current.reserved-credits,updatedAt:now});
-    tx.update(refs.reservation,{remaining:r.remaining-credits,consumed:r.consumed+credits,updatedAt:now});
+    tx.update(refs.reservation,{remaining:r.remaining-credits,claimed:requireClaimed ? claimed-credits : claimed,consumed:r.consumed+credits,updatedAt:now});
     tx.create(entry,record(orgId,'CAPTURE',0,campaignId,current.available,{recipientId,credits}));
     return {alreadyDone:false};
   });
@@ -81,7 +86,9 @@ async function close(db, {orgId,campaignId}) {
     const r=reservation.data();
     if (r.orgId!==orgId || r.campaignId!==campaignId) throw Object.assign(new Error('Reservation conflict'),{code:'RESERVATION_CONFLICT'});
     if (r.status==='closed') return {alreadyDone:true,refunded:0};
+    if (r.claimed) throw Object.assign(new Error('Unresolved dispatches'),{code:'UNRESOLVED_DISPATCHES'});
     if (r.status!=='open' || !Number.isSafeInteger(r.remaining) || r.remaining<0 || current.reserved<r.remaining) throw Object.assign(new Error('Reservation invalid'),{code:'RESERVATION_CONFLICT'});
+    if (!Number.isSafeInteger(current.available+r.remaining)) throw Object.assign(new Error('Credit overflow'),{code:'ACCOUNT_CONFLICT'});
     const now=new Date().toISOString(), next=current.available+r.remaining;
     tx.update(refs.balance,{balance:next,reserved:current.reserved-r.remaining,updatedAt:now});
     tx.update(refs.reservation,{status:'closed',remaining:0,refunded:r.remaining,updatedAt:now});
@@ -89,4 +96,5 @@ async function close(db, {orgId,campaignId}) {
     return {alreadyDone:false,refunded:r.remaining};
   });
 }
-module.exports = {reserve,capture,close};
+function reservationRef(db, orgId, campaignId) { return accountRefs(db, orgId, campaignId).reservation; }
+module.exports = {reserve,capture,close,reservationRef};

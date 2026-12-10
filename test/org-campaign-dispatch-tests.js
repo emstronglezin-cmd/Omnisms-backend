@@ -23,11 +23,14 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  assert.equal([...docs.entries()].filter(([k,v])=>k.startsWith('credit_ledger/')&&v.type==='CAPTURE').length,1);
  assert.equal((await credits.close(db,{orgId:'o',campaignId:'c'})).refunded,2);
  assert.equal(docs.get('credit_balances/org:o').balance,8);
- docs.set('organizations/o/campaigns/c/recipients/r2',{status:'queued'});
+ docs.set('organizations/o/campaigns/c2',{status:'sending'});
+ await credits.reserve(db,{orgId:'o',campaignId:'c2',credits:2});
+ docs.set('organizations/o/campaigns/c2/recipients/r2',{status:'queued'});
  docs.set('organizations/o/contacts/r2',{phoneE164:'+22670000001',optedOut:false});
- let uncertainSends=0;const ambiguous={...input,contactId:'r2',sendOnce:async()=>{uncertainSends++;throw Error('timeout')}};
+ let uncertainSends=0;const ambiguous={...input,campaignId:'c2',contactId:'r2',sendOnce:async()=>{uncertainSends++;throw Error('timeout')}};
  assert.equal((await dispatchSms(ambiguous)).state,'uncertain');
  assert.equal((await dispatchSms(ambiguous)).state,'uncertain');assert.equal(uncertainSends,1);
+ await assert.rejects(credits.close(db,{orgId:'o',campaignId:'c2'}),e=>e.code==='UNRESOLVED_DISPATCHES');
  docs.set('organizations/o/campaigns/c/recipients/r3',{status:'queued'});
  docs.set('organizations/o/contacts/r3',{phoneE164:'+22670000002',optedOut:false});
  docs.set('org_phone_optouts/'+digestPhone('+22670000002'),{optedOut:true});
