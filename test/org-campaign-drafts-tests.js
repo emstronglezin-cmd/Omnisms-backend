@@ -20,6 +20,8 @@ const app=express();app.use(express.json());app.use('/api/orgs/:orgId/campaigns'
  docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:10,reserved:0});
  assert.equal((await call('',{...input,scheduledAt:'2027-01-01T00:00:00Z'})).data.code,'SCHEDULING_UNAVAILABLE');
  const made=await call('',input);assert.equal(made.status,201);assert.equal(made.data.status,'draft');assert.equal(made.data.estimatedCredits,1);
+ const fetched=await fetch(root+'/'+made.data.id,{headers:{authorization:'u'}});assert.equal(fetched.status,200);assert.equal((await fetched.json()).status,'draft');
+ assert.equal((await call('/'+made.data.id+'/send',{})).data.code,'CAMPAIGN_DELIVERY_UNAVAILABLE');
  const results=await Promise.all(Array.from({length:10},()=>call('',input)));assert.equal(results.filter(r=>r.status===201).length,9);assert.equal(results.filter(r=>r.status===429).length,1);
  assert.equal([...docs.values()].filter(x=>x.status==='sending').length,0,'no job or SMS triggered');
  console.log('Campaign drafts: PASS (global opt-out, cost, balance, concurrent rate limit; simulated)');

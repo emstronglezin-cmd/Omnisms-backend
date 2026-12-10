@@ -1,6 +1,7 @@
 'use strict';
 // Isolated draft/estimate endpoints. No sending or scheduling is enabled here.
 const express=require('express');
+const {firestore}=require('firebase-admin');
 const {body,validationResult}=require('express-validator');
 const db=require('../config/firebase');
 const requireOrgRole=require('../middleware/requireOrgRole');
@@ -70,5 +71,20 @@ router.post('/',[body('title').isString().trim().isLength({min:1,max:200}),...co
   return res.status(201).json({id:ref.id,...campaign});
  }catch(err){return failure(res,err);}
 });
+function pageParams(req,res){const n=Number(req.query.limit||50),cursor=req.query.cursor;if(!Number.isInteger(n)||n<1||n>100||(cursor&&!validId(cursor))){res.status(400).json({code:'INVALID_INPUT',message:'Pagination invalide.'});return null;}return {n,cursor};}
+router.get('/',async(req,res)=>{
+ const p=pageParams(req,res);if(!p)return;
+ try{let q=req.orgRef.collection('campaigns').orderBy(firestore.FieldPath.documentId()).limit(p.n+1);if(p.cursor)q=q.startAfter(p.cursor);const snap=await q.get(),page=snap.docs.slice(0,p.n);return res.json({items:page.map(d=>({id:d.id,...d.data()})),nextCursor:snap.docs.length>p.n?page[page.length-1].id:null});}catch(err){return failure(res,err);}
+});
+router.get('/:campaignId',async(req,res)=>{
+ try{const snap=await req.orgRef.collection('campaigns').doc(req.params.campaignId).get();if(!snap.exists)return res.status(404).json({code:'CAMPAIGN_NOT_FOUND',message:'Campagne introuvable.'});return res.json({id:snap.id,...snap.data()});}catch(err){return failure(res,err);}
+});
+router.get('/:campaignId/recipients',async(req,res)=>{
+ const p=pageParams(req,res);if(!p)return;const statuses=['queued','sent','delivered','failed','skipped_optout','skipped_invalid'];
+ if(req.query.status&&!statuses.includes(req.query.status))return res.status(400).json({code:'INVALID_INPUT',message:'Statut invalide.'});
+ try{const campaign=req.orgRef.collection('campaigns').doc(req.params.campaignId);const record=await campaign.get();if(!record.exists)return res.status(404).json({code:'CAMPAIGN_NOT_FOUND',message:'Campagne introuvable.'});
+ let q=campaign.collection('recipients');if(req.query.status)q=q.where('status','==',req.query.status);q=q.orderBy(firestore.FieldPath.documentId()).limit(p.n+1);if(p.cursor)q=q.startAfter(p.cursor);const snap=await q.get(),page=snap.docs.slice(0,p.n);return res.json({items:page.map(d=>({contactId:d.id,...d.data()})),nextCursor:snap.docs.length>p.n?page[page.length-1].id:null});}catch(err){return failure(res,err);}
+});
+for(const action of ['send','cancel','retry-failed'])router.post(`/:campaignId/${action}`,(_req,res)=>res.status(503).json({code:'CAMPAIGN_DELIVERY_UNAVAILABLE',message:'Envoi de campagne indisponible.'}));
 module.exports=router;
 module.exports.estimateRequest=estimateRequest;
