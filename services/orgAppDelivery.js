@@ -23,7 +23,7 @@ async function deliverApp({db,orgId,campaignId,contactId,message,sendPush,now=Da
   if(!o.exists||!c.exists||!p.exists||!r.exists||!u.exists)return{state:'missing'};
   const camp=c.data(),entry=r.data(),person=p.data(),account=u.data();
   if(camp.status!=='sending'||!['app_then_sms','app_only'].includes(camp.channelPolicy)||entry.status!=='queued')return{state:'not_sendable'};
-  if(person.linkedUserUid!==uid||person.phoneE164!==phone||account.deleted===true||account.phoneVerified!==true||account.phone!==phone)return{state:'unlinked'};
+  if(person.linkedUserUid!==uid||person.phoneE164!==phone||(entry.preparedPhoneHash&&entry.preparedPhoneHash!==digestPhone(phone))||account.deleted===true||account.phoneVerified!==true||account.phone!==phone)return{state:'unlinked'};
   if(person.optedOut===true||(s.exists&&s.data().optedOut===true))return{state:'opted_out'};
   if(!valid(camp.createdBy))return{state:'missing_sender'};
   if(m.exists||entry.appMessageId){

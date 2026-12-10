@@ -15,7 +15,7 @@ let handler,sends=0;const queue={registerInlineHandler:(name,fn)=>{assert.equal(
  docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:2,reserved:0});
  docs.set(root,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
- docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
+ docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1,preparedPhoneHash:require('../services/orgCampaignDispatch').digestPhone('+22670000000')});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:1});
  const worker=createCampaignWorker({db,queue,provider:{send:async()=>{sends++;return{providerMessageId:'gateway-'+sends};}},clock:()=>clockNow,instanceId:'worker'});worker.start();
  const first=await worker.schedule(ids);assert.equal(first.inline,true);assert.equal(sends,1);
@@ -27,10 +27,22 @@ let handler,sends=0;const queue={registerInlineHandler:(name,fn)=>{assert.equal(
  const next={orgId:'o',campaignId:'c2',contactId:'r2'},root2='organizations/o/campaigns/c2';
  docs.set(root2,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r2',{phoneE164:'+22670000001',optedOut:false});
- docs.set(root2+'/recipients/r2',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
+ docs.set(root2+'/recipients/r2',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1,preparedPhoneHash:require('../services/orgCampaignDispatch').digestPhone('+22670000001')});
  await credits.reserve(db,{orgId:'o',campaignId:'c2',credits:1});await worker.schedule(next);
  assert.equal(sends,1);assert.equal(docs.get('org_campaign_outbox/'+outbox.idFor('o','c2','r2')).status,'pending');
  clockNow+=60000;await worker.recoverDue();assert.equal(sends,2);assert.equal(docs.get(root2).status,'done');
+
+ // The snapshot binds the intended number: changes must skip and refund,
+ // not send the personalized message to the newly assigned number.
+ const changed={orgId:'o',campaignId:'changed',contactId:'recipient'},root3='organizations/o/campaigns/changed';
+ docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:1,reserved:0});
+ docs.set(root3,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0,invalid:0}});
+ docs.set('organizations/o/contacts/recipient',{phoneE164:'+22670000004',optedOut:false});
+ docs.set(root3+'/recipients/recipient',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1,preparedPhoneHash:require('../services/orgCampaignDispatch').digestPhone('+22670000003')});
+ await credits.reserve(db,{orgId:'o',campaignId:'changed',credits:1});
+ clockNow+=60000;await worker.schedule(changed);
+ assert.equal(sends,2);assert.equal(docs.get(root3+'/recipients/recipient').status,'skipped_invalid');
+ assert.equal(docs.get(root3).counts.invalid,1);assert.equal(docs.get('credit_balances/org:o').balance,1);assert.equal(docs.get('credit_balances/org:o').reserved,0);
 
  // A crash with an expired lease is marked uncertain, never resent.
  const abandoned={orgId:'o',campaignId:'other',contactId:'lost'};

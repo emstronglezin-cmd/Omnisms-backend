@@ -22,7 +22,7 @@ function createCampaignWorker({db,queue=queueService,provider=createProvider(),s
  async function loadPrepared(_db,ids){
   const campaign=db.collection('organizations').doc(ids.orgId).collection('campaigns').doc(ids.campaignId),ref=campaign.collection('recipients').doc(ids.contactId);
   const [doc,camp]=await Promise.all([ref.get(),campaign.get()]);if(!doc.exists||!camp.exists)return null;
-  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments,channelPolicy:camp.data().channelPolicy};
+  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments,phoneHash:data.preparedPhoneHash,channelPolicy:camp.data().channelPolicy};
  }
  async function process(job){
   const ids=job?.data;if(!validIds(ids))throw Object.assign(new Error('Invalid task references'),{code:'INVALID_REFERENCE'});

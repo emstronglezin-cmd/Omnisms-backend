@@ -55,5 +55,8 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  docs.set('organizations/o/campaigns/conflict/recipients/conflict',{status:'queued'});await credits.reserve(db,{orgId:'o',campaignId:'conflict',credits:2});
  let conflictingAttempts=0;const bad={...input,campaignId:'conflict',contactId:'conflict',sendOnce:async()=>{conflictingAttempts++;return{providerMessageId:'mock-1'};}};
  await assert.rejects(dispatchSms(bad),e=>e.code==='PROVIDER_ID_CONFLICT');assert.equal((await dispatchSms(bad)).state,'uncertain');assert.equal(conflictingAttempts,1);
+ docs.set('organizations/o/campaigns/changed',{status:'sending'});docs.set('organizations/o/contacts/changed',{phoneE164:'+22670000007',optedOut:false});
+ docs.set('organizations/o/campaigns/changed/recipients/changed',{status:'queued',preparedPhoneHash:digestPhone('+22670000008')});await credits.reserve(db,{orgId:'o',campaignId:'changed',credits:2});
+ assert.equal((await dispatchSms({...input,campaignId:'changed',contactId:'changed'})).state,'changed');assert.equal(sends,1);
  console.log('Campaign dispatch: PASS (duplicate execution, limited funds, debit idempotence, uncertain outcome, opt-out; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1});

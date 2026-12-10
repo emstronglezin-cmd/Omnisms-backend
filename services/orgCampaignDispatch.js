@@ -46,7 +46,7 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
       if (!app?.exists || app.data().orgId!==orgId || app.data().campaignId!==campaignId || app.data().receiverId!==item.appRecipientUid) return {state:'uncertain'};
       if (app.data().status==='seen') return {state:'read_in_app'};
     }
-    if (p.data().phoneE164 !== phone) return {state:'changed'};
+    if (p.data().phoneE164 !== phone || (item.preparedPhoneHash && item.preparedPhoneHash !== digestPhone(phone))) return {state:'changed'};
     if (p.data().optedOut === true || (o.exists && o.data().optedOut === true)) return {state:'opted_out'};
     const allocation = budget.exists ? budget.data() : null;
     const claimed = allocation?.claimed || 0;

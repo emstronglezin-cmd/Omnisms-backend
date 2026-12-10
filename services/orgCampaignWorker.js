@@ -20,7 +20,7 @@ async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, 
   };
   try {
     const prepared=await loadPrepared(db,ids);
-    if (!prepared || typeof prepared.message !== 'string' || !prepared.message.trim() || !Number.isSafeInteger(prepared.segments) || prepared.segments < 1) return await finishRecipient('skipped_invalid');
+    if (!prepared || typeof prepared.message !== 'string' || !prepared.message.trim() || !Number.isSafeInteger(prepared.segments) || prepared.segments < 1 || !/^[a-f0-9]{64}$/.test(prepared.phoneHash || '')) return await finishRecipient('skipped_invalid');
     if (!['sms_only','app_only','app_then_sms'].includes(prepared.channelPolicy)) return await finishRecipient('failed');
     if (prepared.channelPolicy!=='sms_only') {
       const app=await deliverInApp({db,orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,message:prepared.message,now:now()});
@@ -42,7 +42,7 @@ async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, 
     }
     if (!await outbox.ownsLease(db,ids,{workerId,leaseId:lease.leaseId,now:now()})) return {status:'uncertain',reason:'LEASE_LOST'};
     const result=await dispatch({db,orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,message:prepared.message,segments:prepared.segments});
-    const statuses={sent:'sent',finished:'sent',opted_out:'skipped_optout',invalid:'skipped_invalid',read_in_app:'app_read',insufficient_reservation:'failed'};
+    const statuses={sent:'sent',finished:'sent',opted_out:'skipped_optout',invalid:'skipped_invalid',changed:'skipped_invalid',read_in_app:'app_read',insufficient_reservation:'failed'};
     const status=result && statuses[result.state];
     if (!status) return finish('uncertain');
     // Counter update is idempotent and must precede completing the outbox task.

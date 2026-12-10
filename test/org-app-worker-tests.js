@@ -18,7 +18,7 @@ const queue={registerInlineHandler:(_name,fn)=>{handler=fn;},createWorker:(_name
   const root='organizations/o/campaigns/'+id,phone=id==='one'?'+22670000000':id==='two'?'+22670000001':'+22670000002',uid='u'+id;
   docs.set(root,{status:'sending',channelPolicy:policy,createdBy:'owner',counts:{queued:1,sentApp:0,sentSms:0,failed:0,optedOut:0}});
   docs.set('organizations/o/contacts/'+id,{phoneE164:phone,linkedUserUid:uid});docs.set('users/'+uid,{phone,phoneVerified:true});
-  docs.set(root+'/recipients/'+id,{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
+  docs.set(root+'/recipients/'+id,{status:'queued',preparedMessage:'Bonjour',preparedSegments:1,preparedPhoneHash:require('../services/orgCampaignDispatch').digestPhone(phone)});
   if(policy!=='app_only')await credits.reserve(db,{orgId:'o',campaignId:id,credits:1});
   return {orgId:'o',campaignId:id,contactId:id};
  }

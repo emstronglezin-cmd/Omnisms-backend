@@ -20,7 +20,7 @@ function completed(w){return new Promise((resolve,reject)=>{const timer=setTimeo
  docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:2,reserved:0});
  docs.set(root,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
- docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
+ docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1,preparedPhoneHash:require('../services/orgCampaignDispatch').digestPhone('+22670000000')});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:1});
  const adapter=createCampaignWorker({db,provider:{send:async()=>{sends++;return{providerMessageId:'gateway-redis-test'};}},clock:()=>100000,instanceId:'redis-test-worker'});
  const worker=adapter.start();assert(worker);await worker.waitUntilReady();await new Promise(setImmediate);
