@@ -296,6 +296,7 @@ async function createPayment(req, res) {
    Event : payment.completed
 ══════════════════════════════════════════════════════════════════ */
 async function handleWebhook(req, res) {
+  if (!require('../middleware/paymentWebhookAuth').requireValidPaymentWebhook(req, res, 'SAASPAY_WEBHOOK_SECRET')) return;
   const body      = req.body || {};
   const rawBody   = req.rawBody || JSON.stringify(body);
   // En-têtes SaaSPay (nouveau) + LeekPay (legacy) — compatibles

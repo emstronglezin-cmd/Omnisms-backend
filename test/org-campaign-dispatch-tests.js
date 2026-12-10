@@ -51,5 +51,9 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  await credits.reserve(db,{orgId:'o',campaignId:'readrace',credits:2});
  assert.equal((await dispatchSms({...input,campaignId:'readrace',contactId:'read-contact'})).state,'read_in_app');assert.equal(sends,1);
  assert.equal((await credits.close(db,{orgId:'o',campaignId:'readrace'})).refunded,2);
+ docs.set('organizations/o/campaigns/conflict',{status:'sending'});docs.set('organizations/o/contacts/conflict',{phoneE164:'+22670000006',optedOut:false});
+ docs.set('organizations/o/campaigns/conflict/recipients/conflict',{status:'queued'});await credits.reserve(db,{orgId:'o',campaignId:'conflict',credits:2});
+ let conflictingAttempts=0;const bad={...input,campaignId:'conflict',contactId:'conflict',sendOnce:async()=>{conflictingAttempts++;return{providerMessageId:'mock-1'};}};
+ await assert.rejects(dispatchSms(bad),e=>e.code==='PROVIDER_ID_CONFLICT');assert.equal((await dispatchSms(bad)).state,'uncertain');assert.equal(conflictingAttempts,1);
  console.log('Campaign dispatch: PASS (duplicate execution, limited funds, debit idempotence, uncertain outcome, opt-out; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1});

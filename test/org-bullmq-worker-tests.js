@@ -17,7 +17,7 @@ let handler,sends=0;const queue={registerInlineHandler:(name,fn)=>{assert.equal(
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
  docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:1});
- const worker=createCampaignWorker({db,queue,provider:{send:async()=>{sends++;return{providerMessageId:'gateway-1'};}},clock:()=>clockNow,instanceId:'worker'});worker.start();
+ const worker=createCampaignWorker({db,queue,provider:{send:async()=>{sends++;return{providerMessageId:'gateway-'+sends};}},clock:()=>clockNow,instanceId:'worker'});worker.start();
  const first=await worker.schedule(ids);assert.equal(first.inline,true);assert.equal(sends,1);
  assert.equal(docs.get(root+'/recipients/r').status,'sent');assert.equal(docs.get(root).status,'done');assert.equal(docs.get(root).counts.sentSms,1);assert.equal(docs.get('credit_balances/org:o').reserved,0);
  await worker.schedule(ids);assert.equal(sends,1);assert.equal(docs.get(root).counts.sentSms,1);

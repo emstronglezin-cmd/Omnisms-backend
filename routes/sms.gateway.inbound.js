@@ -1031,7 +1031,7 @@ async function processGatewayWebhook(body) {
    POST /api/webhooks/sms-gateway/inbound
    Route principale SMS entrant INfiniReach Z Fold2
    ─────────────────────────────────────────────────────────── */
-router.post('/sms-gateway/inbound', (req, res) => {
+router.post('/sms-gateway/inbound', async (req, res) => {
   const body       = req.body || {};
   const event      = body?.event || '(unknown)';
   const data       = body?.data  || {};
@@ -1053,6 +1053,13 @@ router.post('/sms-gateway/inbound', (req, res) => {
   });
 
   const smsGateway = getSmsGateway();
+  const orgStopEnabled=String(process.env.ORG_STOP_ENABLED||'').trim().toLowerCase()==='true';
+  if(orgStopEnabled){
+    // Strict authentication is mandatory before an inbound can alter global
+    // organization consent. Individual behavior stays unchanged while off.
+    if(!String(process.env.SMS_GATEWAY_WEBHOOK_SECRET||'').trim())return res.status(503).json({code:'WEBHOOK_NOT_CONFIGURED'});
+    if(!(req.headers['x-signature']||req.headers['x-gateway-signature']||req.headers['x-infinireach-signature'])||!smsGateway||!smsGateway.validateWebhookSignature(req))return res.status(401).json({code:'INVALID_SIGNATURE'});
+  }
 
   // Validation de la signature HMAC si INFINIREACH_WEBHOOK_SECRET configuré
   // Sans secret → mode permissif (cas initial INfiniReach, premier test)
@@ -1062,6 +1069,21 @@ router.post('/sms-gateway/inbound', (req, res) => {
       error: 'Signature invalide.',
       code : 'INVALID_SIGNATURE',
     });
+  }
+
+  if(orgStopEnabled){
+    const eventName=body?.event,mp=(data&&data.messagePayload)||body.messagePayload||(data&&data.payload)||body.payload||data||{};
+    const inbound=eventName==='sms:received'?{from:mp.phoneNumber||mp.from||mp.sender||data.from||body.from,text:mp.message||mp.body||mp.text||data.body||body.body}:eventName==='message.inbound'?{from:data.from,text:data.body}:null;
+    if(inbound&&require('../services/orgOptOut').isStop(inbound.text)){
+      try{
+        const store=getDb();if(!store)return res.status(503).json({code:'STOP_UNAVAILABLE'});
+        await require('../services/orgStopInbound').handleStop({db:store,from:inbound.from,text:inbound.text,provider:require('../services/sms').createProvider(),throttle:require('../services/orgSmsThrottle')});
+      }catch(err){
+        if(err.code==='STOP_THROTTLED'&&Number.isFinite(err.retryAfterMs))res.set('Retry-After',String(Math.max(1,Math.ceil(err.retryAfterMs/1000))));
+        logger.warn('[OrgStop] traitement indisponible',{code:err.code||'STOP_UNAVAILABLE'});
+        return res.status(503).json({code:'STOP_UNAVAILABLE'});
+      }
+    }
   }
 
   // Répondre 200 IMMÉDIATEMENT pour stopper les retries INfiniReach

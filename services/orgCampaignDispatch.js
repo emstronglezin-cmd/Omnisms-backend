@@ -67,10 +67,15 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
       });
       return {state:'uncertain'};
     }
+    const providerMessageId=String(result.providerMessageId);
+    if(!providerMessageId||providerMessageId.length>500)throw Object.assign(new Error('Invalid provider message reference'),{code:'DISPATCH_CONFLICT'});
+    const mapRef=db.collection('org_sms_delivery_map').doc(crypto.createHash('sha256').update(providerMessageId).digest('hex'));
     await db.runTransaction(async tx => {
-      const item=await tx.get(recipient);
+      const [item,mapping]=await Promise.all([tx.get(recipient),tx.get(mapRef)]);
       if (!item.exists || item.data().dispatchState !== 'sending') throw Object.assign(new Error('Dispatch state conflict'),{code:'DISPATCH_CONFLICT'});
-      tx.update(recipient,{dispatchState:'accepted',providerMessageId:String(result.providerMessageId),updatedAt:new Date().toISOString()});
+      if(mapping.exists){const m=mapping.data();if(m.orgId!==orgId||m.campaignId!==campaignId||m.contactId!==contactId||m.providerMessageId!==providerMessageId)throw Object.assign(new Error('Provider reference conflict'),{code:'PROVIDER_ID_CONFLICT'});}
+      else tx.create(mapRef,{orgId,campaignId,contactId,providerMessageId,createdAt:new Date().toISOString()});
+      tx.update(recipient,{dispatchState:'accepted',providerMessageId,updatedAt:new Date().toISOString()});
     });
   }
   // Capture has its own deterministic ledger key. Re-running after a crash
