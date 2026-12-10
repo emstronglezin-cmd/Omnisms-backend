@@ -66,4 +66,49 @@ router.patch('/:orgId', requireOrgRole(['admin']), [body('name').optional().isSt
     return res.json({ id:snap.id,...snap.data() });
   } catch (err) { return fail(res, err); }
 });
+// Until the OTP invitation transport is integrated, unknown numbers fail closed.
+// No SMS is sent by these isolated routes.
+router.post('/:orgId/members/invite', requireOrgRole(['admin']), [
+  body('phoneE164').isString().custom(v => /^\+[1-9]\d{6,14}$/.test(v) && require('../services/orgContactImport').normalizePhone(v) === v),
+  body('role').isIn(['admin','sender']),
+], validate, async (req,res) => {
+  try {
+    const users=await db.collection('users').where('phone','==',req.body.phoneE164).limit(3).get();
+    const candidates=users.docs.filter(d=>{const u=d.data();return u.deleted!==true&&(u.phoneVerified===true||(u.phoneVerified===undefined&&u.status==='active'));});
+    if(candidates.length===0)return res.status(503).json({code:'INVITATION_SMS_UNAVAILABLE',message:'Invitation par SMS indisponible.'});
+    if(candidates.length!==1)return res.status(409).json({code:'AMBIGUOUS_PHONE',message:'Compte non identifiable.'});
+    const user=candidates[0], actorRef=req.orgRef.collection('members').doc(req.user.uid), memberRef=req.orgRef.collection('members').doc(user.id);
+    const outcome=await db.runTransaction(async tx=>{
+      const [org,actor,existing,verified]=await Promise.all([tx.get(req.orgRef),tx.get(actorRef),tx.get(memberRef),tx.get(user.ref)]);
+      if(!org.exists||!actor.exists||!['owner','admin'].includes(actor.data().role))return 'FORBIDDEN';
+      if(req.body.role==='admin'&&actor.data().role!=='owner')return 'FORBIDDEN';
+      if(!verified.exists||verified.data().deleted===true||verified.data().phone!==req.body.phoneE164||!(verified.data().phoneVerified===true||(verified.data().phoneVerified===undefined&&verified.data().status==='active')))return 'USER_CHANGED';
+      if(existing.exists)return 'MEMBER_EXISTS';
+      tx.create(memberRef,{uid:user.id,orgId:req.org.id,role:req.body.role,invitedBy:req.user.uid,joinedAt:new Date().toISOString(),phoneE164:req.body.phoneE164});
+      return 'ADDED';
+    });
+    if(outcome==='FORBIDDEN')return res.status(403).json({code:'INSUFFICIENT_ORG_ROLE',message:'Rôle insuffisant.'});
+    if(outcome!=='ADDED')return res.status(409).json({code:outcome,message:'Invitation impossible.'});
+    return res.status(200).json({status:'added',uid:user.id});
+  } catch(err){return fail(res,err);}
+});
+router.delete('/:orgId/members/:uid', requireOrgRole(['admin']), async (req,res)=>{
+  try {
+    const target=req.params.uid;
+    if(!target||target.includes('/')||target.length>500)return res.status(400).json({code:'INVALID_INPUT',message:'Membre invalide.'});
+    const actorRef=req.orgRef.collection('members').doc(req.user.uid),targetRef=req.orgRef.collection('members').doc(target);
+    const outcome=await db.runTransaction(async tx=>{
+      const [org,actor,member]=await Promise.all([tx.get(req.orgRef),tx.get(actorRef),tx.get(targetRef)]);
+      if(!org.exists||!actor.exists||!['owner','admin'].includes(actor.data().role))return 'FORBIDDEN';
+      if(!member.exists)return 'NOT_FOUND';
+      if(member.data().role==='owner'||org.data().ownerUid===target)return 'OWNER_TRANSFER_REQUIRED';
+      if(member.data().role==='admin'&&actor.data().role!=='owner')return 'FORBIDDEN';
+      tx.delete(targetRef);return 'REMOVED';
+    });
+    if(outcome==='FORBIDDEN')return res.status(403).json({code:'INSUFFICIENT_ORG_ROLE',message:'Rôle insuffisant.'});
+    if(outcome==='NOT_FOUND')return res.status(404).json({code:'MEMBER_NOT_FOUND',message:'Membre introuvable.'});
+    if(outcome==='OWNER_TRANSFER_REQUIRED')return res.status(409).json({code:outcome,message:'Transfert de propriété requis.'});
+    return res.json({ok:true});
+  }catch(err){return fail(res,err);}
+});
 module.exports = router;

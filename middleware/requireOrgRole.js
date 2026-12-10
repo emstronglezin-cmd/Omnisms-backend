@@ -21,7 +21,7 @@ function requireOrgRole(roles) {
       if (!org.exists || !member.exists) return res.status(404).json({ code: 'ORG_NOT_FOUND', message: 'Organisation introuvable.' });
       const role = member.data()?.role;
       if (!RANK[role] || RANK[role] < minimum) return res.status(403).json({ code: 'INSUFFICIENT_ORG_ROLE', message: 'Rôle insuffisant.' });
-      req.org = { id: org.id, ...org.data(), role };
+      req.org = { ...org.data(), id: org.id, role };
       req.orgRef = orgRef;
       return next();
     } catch (err) {
