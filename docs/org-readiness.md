@@ -1,0 +1,36 @@
+# Organisations — état de préparation
+
+**Non prêt pour la production.** Le contrat OpenAPI est une cible pour le développement du client, pas une garantie que les opérations sont disponibles. Les routes de `routes/orgs.js` ne sont pas montées et les primitives d'envoi, de comptabilité et de désinscription ne sont pas raccordées au serveur ou aux webhooks.
+
+## Déjà développé et testé en mémoire
+
+- Contrat OpenAPI, modèle de données et définitions d'index.
+- Middleware RBAC et ébauche isolée de création, lecture et modification d'organisation.
+- Parseur CSV, validation E.164 et estimation des segments et crédits.
+- Primitives transactionnelles de réservation, allocation par destinataire, capture et remboursement de crédits. Une allocation ambiguë empêche la libération de la réservation.
+- Garde expérimental par destinataire : un envoi déjà tenté ou ambigu n'est pas automatiquement répété ; la capture de crédits est idempotente. Ce garde nécessite un fournisseur injecté qui n'effectue qu'une seule tentative réseau.
+- Primitives STOP : marqueur global par hachage, puis propagation aux seuls contacts d'organisations. Le garde expérimental vérifie le marqueur avant d'envoyer.
+
+## Bloquants avant activation
+
+1. Monter et tester les routes organisations, invitations, contacts, listes, modèles, CSV, campagnes, crédits et statistiques. Les opérations OTP/invitation et import asynchrone ne sont pas implémentées.
+2. Intégrer les primitives dans BullMQ, les reprises durables, les planifications, l'annulation et la limitation globale d'envoi ; tester avec Redis et Firestore réels en environnement isolé. Le garde expérimental n'est pas un worker complet.
+3. Implémenter les adaptateurs SMS et les webhooks authentifiés de livraison et de désinscription, y compris la réponse STOP unique et le suivi jusqu'à confirmation de livraison. Les primitives STOP ne sont pas branchées au webhook.
+4. SMSGate réessaie actuellement certaines erreurs réseau et ne garantit pas une idempotence durable par référence client. Il faut un chemin d'envoi à tentative unique et une procédure de réconciliation fournisseur pour tout résultat ambigu. Sans cela, un redémarrage peut créer un doublon ou laisser un message en attente ; ne pas promettre un envoi exactement une fois.
+5. Réserver les crédits en fonction des messages personnalisés réellement préparés ; garantir les transitions, les compteurs et le remboursement sous annulation et concurrence. Un envoi ambigu ne doit pas être remboursé ni relancé sans réconciliation.
+6. Protéger la suppression de compte propriétaire et gérer transfert et purge ; tester les données des autres membres.
+7. Implémenter le checkout d'organisation avec un catalogue serveur configuré explicitement et une confirmation de paiement idempotente. Aucun tarif commercial ne doit être inventé et aucun achat ne doit être accepté si le catalogue est absent.
+8. Déployer les index Firestore et les règles appropriées dans un environnement d'essai, puis effectuer les tests de charge, sécurité, livraison, opt-out et reprise ; vérifier les politiques de protection des numéros et de consentement.
+
+Tests isolés :
+
+```sh
+node test/org-rbac-tests.js
+node test/org-routes-tests.js
+node test/org-estimate-import-tests.js
+node test/org-credits-ledger-tests.js
+node test/org-campaign-dispatch-tests.js
+node test/org-optout-tests.js
+```
+
+Ces tests utilisent des mocks en mémoire. Ils ne vérifient ni transactions Firestore concurrentes réelles, ni SMSGate, ni Firebase Messaging, ni Redis/BullMQ, ni paiement en production.
