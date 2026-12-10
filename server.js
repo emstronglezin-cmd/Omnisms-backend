@@ -17,6 +17,9 @@ require('dotenv').config({
   path: process.env.NODE_ENV === 'production' ? '/etc/secrets/.env' : '.env',
 });
 
+// Render supplies its public HTTPS URL automatically; keep explicit config first.
+require('./config/backendUrl').normalizeBackendUrl();
+
 const express = require('express');
 const http    = require('http');
 const path    = require('path');
@@ -605,7 +608,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('📡 SMS provider: ' + (smsOk
     ? `✅ ${smsProviderName}`
     : '⚠️  INACTIF — OFFLINE_SMS_PROVIDER + variables fournisseur requises'));
-  console.log('🗄️  Redis      : ' + (redisOk ? `✅ CONFIGURED — ${process.env.REDIS_URL ? process.env.REDIS_URL.slice(0,30) + '...' : ''}` : '⚠️  MISSING — using memory fallback (set REDIS_URL on Render)'));
+  console.log('🗄️  Redis      : ' + (redisOk ? '✅ CONFIGURED' : '⚠️  MISSING — using memory fallback (set REDIS_URL on Render)'));
   console.log('🤖 Groq       : ' + (groqOk  ? '✅ ACTIVE — Whisper transcription ready' : '❌ MISSING — set GROQ_API_KEY'));
   console.log('🔌 Socket.IO  : ' + (io ? '✅ ACTIVE' : '❌ INACTIVE'));
   console.log('📊 Diag       : GET /api/diag  (env var audit)');
