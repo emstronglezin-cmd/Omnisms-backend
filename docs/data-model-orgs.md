@@ -23,3 +23,7 @@ Une clé Firestore permet de dédupliquer les traitements et débits, mais **ne 
 Les listes volumineuses et les campagnes peuvent dépasser les limites d'un document, d'une transaction ou d'un lot Firestore : fractionner les travaux et ne pas dépendre d'une seule transaction pour créer tous les destinataires. La pagination doit utiliser un ordre déterministe et un curseur opaque. Les numéros ne doivent pas apparaître en clair dans les logs ; les champs de données restent nécessaires au routage et doivent être protégés par les règles d'accès.
 
 Les index ajoutés dans `firestore.indexes.json` sont des définitions à déployer séparément ; leur présence dans le dépôt ne prouve pas qu'ils sont actifs en production.
+
+### Index d'unicité et désinscription (primitives locales)
+
+`organizations/{orgId}/contact_phone_keys/{sha256(phoneE164)}` conserve `contactId` et `optedOut` : la création ou modification d'un contact et sa clé sont atomiques. Une clé sans `contactId` est une tombstone évitant de perdre une désinscription après suppression puis réimport. `org_phone_optouts/{sha256(phoneE164)}` est un marqueur global d'opposition. Ces documents ne contiennent pas de numéro en clair, mais le hachage non salé d'un numéro reste une donnée sensible et ne doit pas être accessible aux clients. L'annulation d'une opposition exige un mécanisme de réinscription vérifié ; une simple mise à jour de contact ne peut pas l'effacer.
