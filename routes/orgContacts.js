@@ -4,7 +4,9 @@ const express = require('express');
 const { body, validationResult } = require('express-validator');
 const db = require('../config/firebase');
 const requireOrgRole = require('../middleware/requireOrgRole');
-const { normalizePhone } = require('../services/orgContactImport');
+const { normalizePhone, parseImport, MAX_BYTES } = require('../services/orgContactImport');
+const { createContact } = require('../services/orgContactStore');
+const multer = require('multer');
 const { digestPhone } = require('../services/orgCampaignDispatch');
 const { logger } = require('../middleware/logger');
 const router = express.Router({ mergeParams:true });
@@ -31,19 +33,29 @@ function error(res,err) {
 router.use(requireOrgRole(['sender']));
 router.post('/',rules(true),validate,async(req,res)=>{
  try {
-  const phone=normalizePhone(req.body.phoneE164),hash=digestPhone(phone),contact=req.orgRef.collection('contacts').doc();
-  const index=req.orgRef.collection('contact_phone_keys').doc(hash),global=db.collection('org_phone_optouts').doc(hash);
-  const now=new Date().toISOString();
-  const result=await db.runTransaction(async tx=>{
-   const [key,stop]=await Promise.all([tx.get(index),tx.get(global)]);
-   if(key.exists && key.data().contactId) throw Object.assign(new Error('Duplicate'),{code:'DUPLICATE_PHONE'});
-   const optedOut=req.body.optedOut===true || (key.exists && key.data().optedOut===true) || (stop.exists && stop.data().optedOut===true);
-   const data={displayName:req.body.displayName,phoneE164:phone,tags:cleanTags(req.body.tags),customFields:req.body.customFields||{},optedOut,optedOutAt:optedOut?now:null,source:req.body.source||'manual',linkedUserUid:null,createdAt:now,updatedAt:now};
-   tx.create(contact,data);tx.set(index,{contactId:contact.id,optedOut},{merge:true});return data;
-  });
-  return res.status(201).json({id:contact.id,...result});
+  const result=await createContact(db,req.orgRef,{displayName:req.body.displayName,phoneE164:normalizePhone(req.body.phoneE164),tags:cleanTags(req.body.tags),customFields:req.body.customFields||{},optedOut:req.body.optedOut,source:req.body.source||'manual'});
+  return res.status(201).json(result);
  }catch(err){return error(res,err);}
 });
+const importUpload=multer({storage:multer.memoryStorage(),limits:{fileSize:MAX_BYTES,files:1,fields:0}}).single('file');
+router.post('/import',(req,res,next)=>importUpload(req,res,err=>{
+ if(err)return res.status(err.code==='LIMIT_FILE_SIZE'?413:400).json({code:err.code||'INVALID_UPLOAD',message:'Fichier invalide ou trop volumineux.'});
+ return next();
+}),async(req,res)=>{
+ if(!req.file||!req.file.buffer)return res.status(400).json({code:'INVALID_UPLOAD',message:'Fichier CSV requis.'});
+ let parsed;
+ try{parsed=parseImport(req.file.buffer,{maxRows:501});}catch(err){return res.status(err.code==='IMPORT_TOO_LARGE'?413:400).json({code:err.code||'INVALID_CSV',message:'Fichier CSV invalide.'});}
+ // The durable BullMQ import worker is not integrated: never report queued
+ // until both the task and its recovery path are operational.
+ if(parsed.rowCount>500)return res.status(503).json({code:'ASYNC_IMPORT_UNAVAILABLE',message:'Import supérieur à 500 lignes indisponible.'});
+ let imported=0,duplicates=parsed.duplicates;
+ for(const contact of parsed.contacts){
+  try{await createContact(db,req.orgRef,contact);imported++;}
+  catch(err){if(err.code==='DUPLICATE_PHONE'){duplicates++;continue;}logger.error('[OrgContacts] Import interrompu',{error:err.code||'DATABASE_ERROR'});return res.status(503).json({code:'IMPORT_INTERRUPTED',message:'Import interrompu ; les lignes déjà importées sont conservées.',details:{imported,duplicates,invalid:parsed.invalid}});}
+ }
+ return res.json({imported,duplicates,invalid:parsed.invalid});
+});
+
 router.get('/',async(req,res)=>{
  try {
   const limit=Number(req.query.limit||50),cursor=req.query.cursor;

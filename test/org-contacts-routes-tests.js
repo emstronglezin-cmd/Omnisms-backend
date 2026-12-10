@@ -27,5 +27,9 @@ const app=express();app.use(express.json());app.use('/api/orgs/:orgId/contacts',
  const again=await call('POST','',{displayName:'Awa',phoneE164:'70000000'});assert.equal(again.data.optedOut,true,'deletion cannot erase opt-out');
  const hash=crypto.createHash('sha256').update('+22670000001').digest('hex');docs.set('org_phone_optouts/'+hash,{optedOut:true});
  const global=await call('POST','',{displayName:'B',phoneE164:'70000001'});assert.equal(global.data.optedOut,true,'global stop preserved');
- console.log('Org contacts: PASS (authentication, dedup, validation, opt-out, delete/recreate; simulated)');
+ const form=new FormData();form.append('file',new Blob(['name,phone,tags\nOne,70000003,parents\nDuplicate,+22670000003,parents\nInvalid,notaphone,\n'],{type:'text/csv'}),'contacts.csv');
+ let imported=await fetch(base+'/import',{method:'POST',headers:{authorization:'member'},body:form});let report=await imported.json();assert.equal(imported.status,200);assert.equal(report.imported,1);assert.equal(report.duplicates,1);assert.equal(report.invalid.length,1);
+ const before=docs.size;const large=new FormData();large.append('file',new Blob(['name,phone\n'+Array.from({length:501},()=>`Repeat,70000004`).join('\n')],{type:'text/csv'}),'large.csv');
+ imported=await fetch(base+'/import',{method:'POST',headers:{authorization:'member'},body:large});report=await imported.json();assert.equal(imported.status,503);assert.equal(report.code,'ASYNC_IMPORT_UNAVAILABLE');assert.equal(docs.size,before);
+ console.log('Org contacts: PASS (authentication, dedup, validation, opt-out, CSV and safe large-import refusal; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>server.close(()=>process.exit(process.exitCode||0)));
