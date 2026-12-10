@@ -5,7 +5,7 @@
 ## Déjà développé et testé en mémoire
 
 - Contrat OpenAPI, modèle de données et définitions d'index.
-- Middleware RBAC et routes isolées de création, lecture et modification d'organisation ; transfert transactionnel de propriété entre membres existants. La protection de la suppression de compte demeure à intégrer.
+- Middleware RBAC et routes isolées de création, lecture et modification d'organisation ; transfert transactionnel de propriété entre membres existants. L’ajout direct par téléphone exige désormais `phoneVerified === true` ; ce marqueur dépend de la politique de vérification du compte. La protection de la suppression de compte demeure à intégrer.
 - CRUD isolés pour les contacts, listes et modèles ; les contacts appliquent une déduplication transactionnelle et conservent les oppositions après suppression/réimport. Ces routes ne sont pas montées.
 - Parseur CSV, validation E.164 et estimation des segments et crédits.
 - Primitives transactionnelles de réservation, allocation par destinataire, capture et remboursement de crédits. Une allocation ambiguë empêche la libération de la réservation.
@@ -29,7 +29,8 @@ Tests isolés :
 
 ```sh
 node test/org-rbac-tests.js
-node test/org-routes-tests.js
+node test/org-routes-tests.js # composition réelle des routeurs avec base simulée
+node test/org-api-wiring-tests.js
 node test/org-contacts-routes-tests.js
 node test/org-templates-routes-tests.js
 node test/org-lists-routes-tests.js

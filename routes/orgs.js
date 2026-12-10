@@ -74,7 +74,7 @@ router.post('/:orgId/members/invite', requireOrgRole(['admin']), [
 ], validate, async (req,res) => {
   try {
     const users=await db.collection('users').where('phone','==',req.body.phoneE164).limit(3).get();
-    const candidates=users.docs.filter(d=>{const u=d.data();return u.deleted!==true&&(u.phoneVerified===true||(u.phoneVerified===undefined&&u.status==='active'));});
+    const candidates=users.docs.filter(d=>{const u=d.data();return u.deleted!==true&&u.phoneVerified===true;});
     if(candidates.length===0)return res.status(503).json({code:'INVITATION_SMS_UNAVAILABLE',message:'Invitation par SMS indisponible.'});
     if(candidates.length!==1)return res.status(409).json({code:'AMBIGUOUS_PHONE',message:'Compte non identifiable.'});
     const user=candidates[0], actorRef=req.orgRef.collection('members').doc(req.user.uid), memberRef=req.orgRef.collection('members').doc(user.id);
@@ -82,7 +82,7 @@ router.post('/:orgId/members/invite', requireOrgRole(['admin']), [
       const [org,actor,existing,verified]=await Promise.all([tx.get(req.orgRef),tx.get(actorRef),tx.get(memberRef),tx.get(user.ref)]);
       if(!org.exists||!actor.exists||!['owner','admin'].includes(actor.data().role))return 'FORBIDDEN';
       if(req.body.role==='admin'&&actor.data().role!=='owner')return 'FORBIDDEN';
-      if(!verified.exists||verified.data().deleted===true||verified.data().phone!==req.body.phoneE164||!(verified.data().phoneVerified===true||(verified.data().phoneVerified===undefined&&verified.data().status==='active')))return 'USER_CHANGED';
+      if(!verified.exists||verified.data().deleted===true||verified.data().phone!==req.body.phoneE164||verified.data().phoneVerified!==true)return 'USER_CHANGED';
       if(existing.exists)return 'MEMBER_EXISTS';
       tx.create(memberRef,{uid:user.id,orgId:req.org.id,role:req.body.role,invitedBy:req.user.uid,joinedAt:new Date().toISOString(),phoneE164:req.body.phoneE164});
       return 'ADDED';
