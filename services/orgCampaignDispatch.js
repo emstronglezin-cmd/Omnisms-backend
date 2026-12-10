@@ -26,8 +26,12 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
   if (typeof phone !== 'string' || !/^\+[1-9]\d{6,14}$/.test(phone)) return {state:'invalid'};
   const optout = db.collection('org_phone_optouts').doc(digestPhone(phone));
   const reservation = credits.reservationRef(db,orgId,campaignId);
+  const recipientBefore=await recipient.get();
+  const appId=recipientBefore.exists?recipientBefore.data()?.appMessageId:null;
+  if(appId&&!validId(appId))return {state:'uncertain'};
+  const appRef=appId?db.collection('messages').doc(appId):null;
   const claim = await db.runTransaction(async tx => {
-    const [c,r,p,o,budget] = await Promise.all([tx.get(campaign),tx.get(recipient),tx.get(contact),tx.get(optout),tx.get(reservation)]);
+    const [c,r,p,o,budget,app] = await Promise.all([tx.get(campaign),tx.get(recipient),tx.get(contact),tx.get(optout),tx.get(reservation),appRef?tx.get(appRef):Promise.resolve(null)]);
     if (!c.exists || !r.exists || !p.exists) return {state:'missing'};
     const item=r.data();
     if (item.dispatchState === 'accepted') {
@@ -37,6 +41,11 @@ async function dispatchSms({ db, orgId, campaignId, contactId, message, segments
     if (item.dispatchState === 'finished') return {state:'finished'};
     if (item.dispatchState === 'sending' || item.dispatchState === 'uncertain') return {state:'uncertain'};
     if (c.data().status !== 'sending' || item.status !== 'queued') return {state:'not_sendable'};
+    if ((item.appMessageId||null)!==(appId||null)) return {state:'uncertain'};
+    if (appId) {
+      if (!app?.exists || app.data().orgId!==orgId || app.data().campaignId!==campaignId || app.data().receiverId!==item.appRecipientUid) return {state:'uncertain'};
+      if (app.data().status==='seen') return {state:'read_in_app'};
+    }
     if (p.data().phoneE164 !== phone) return {state:'changed'};
     if (p.data().optedOut === true || (o.exists && o.data().optedOut === true)) return {state:'opted_out'};
     const allocation = budget.exists ? budget.data() : null;

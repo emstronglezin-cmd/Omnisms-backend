@@ -44,5 +44,12 @@ const db={collection,runTransaction(fn){const task=queue.then(async()=>{
  let competingSends=0; const compete={...input,campaignId:'c3',sendOnce:async()=>{competingSends++;return {providerMessageId:'accepted'};}};
  const competing=await Promise.all([dispatchSms({...compete,contactId:'q1'}),dispatchSms({...compete,contactId:'q2'})]);
  assert.equal(competingSends,1);assert(competing.some(x=>x.state==='insufficient_reservation'));
+ docs.set('organizations/o/campaigns/readrace',{status:'sending'});
+ docs.set('organizations/o/contacts/read-contact',{phoneE164:'+22670000005',optedOut:false});
+ docs.set('organizations/o/campaigns/readrace/recipients/read-contact',{status:'queued',appMessageId:'app-msg',appRecipientUid:'reader'});
+ docs.set('messages/app-msg',{orgId:'o',campaignId:'readrace',receiverId:'reader',status:'seen'});
+ await credits.reserve(db,{orgId:'o',campaignId:'readrace',credits:2});
+ assert.equal((await dispatchSms({...input,campaignId:'readrace',contactId:'read-contact'})).state,'read_in_app');assert.equal(sends,1);
+ assert.equal((await credits.close(db,{orgId:'o',campaignId:'readrace'})).refunded,2);
  console.log('Campaign dispatch: PASS (duplicate execution, limited funds, debit idempotence, uncertain outcome, opt-out; simulated)');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -18,7 +18,7 @@ function completed(w){return new Promise((resolve,reject)=>{const timer=setTimeo
 (async()=>{
  const ids={orgId:'o',campaignId:'c',contactId:'r'},root='organizations/o/campaigns/c';
  docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:2,reserved:0});
- docs.set(root,{status:'sending',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
+ docs.set(root,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
  docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:1});

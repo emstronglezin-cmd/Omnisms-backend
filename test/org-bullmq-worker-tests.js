@@ -13,7 +13,7 @@ let handler,sends=0;const queue={registerInlineHandler:(name,fn)=>{assert.equal(
  process.env.SMS_GATEWAY_MAX_PER_MINUTE='1';let clockNow=100000;
  const ids={orgId:'o',campaignId:'c',contactId:'r'},root='organizations/o/campaigns/c';
  docs.set('credit_balances/org:o',{ownerType:'org',ownerId:'o',balance:2,reserved:0});
- docs.set(root,{status:'sending',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
+ docs.set(root,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r',{phoneE164:'+22670000000',optedOut:false});
  docs.set(root+'/recipients/r',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
  await credits.reserve(db,{orgId:'o',campaignId:'c',credits:1});
@@ -25,7 +25,7 @@ let handler,sends=0;const queue={registerInlineHandler:(name,fn)=>{assert.equal(
  assert.equal(docs.get('org_campaign_outbox/'+outbox.idFor('o','c','r')).status,'done');
  // A second organization job is deferred globally before its provider call.
  const next={orgId:'o',campaignId:'c2',contactId:'r2'},root2='organizations/o/campaigns/c2';
- docs.set(root2,{status:'sending',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
+ docs.set(root2,{status:'sending',channelPolicy:'sms_only',counts:{queued:1,sentSms:0,failed:0,optedOut:0}});
  docs.set('organizations/o/contacts/r2',{phoneE164:'+22670000001',optedOut:false});
  docs.set(root2+'/recipients/r2',{status:'queued',preparedMessage:'Bonjour',preparedSegments:1});
  await credits.reserve(db,{orgId:'o',campaignId:'c2',credits:1});await worker.schedule(next);

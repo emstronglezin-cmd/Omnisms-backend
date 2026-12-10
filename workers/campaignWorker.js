@@ -12,20 +12,25 @@ const {dispatchSms}=require('../services/orgCampaignDispatch');
 const {finalizeRecipient}=require('../services/orgCampaignCounters');
 const {createProvider}=require('../services/sms');
 const credits=require('../services/orgCreditsLedger');
+const {deliverApp}=require('../services/orgAppDelivery');
+const pushService=require('../services/pushService');
 const {logger}=require('../middleware/logger');
 const NAME='org-campaign-send';
 function validIds(x){return x&&['orgId','campaignId','contactId'].every(k=>typeof x[k]==='string'&&x[k].length>0&&x[k].length<=500&&!x[k].includes('/'));}
-function createCampaignWorker({db,queue=queueService,provider=createProvider(),clock=()=>Date.now(),instanceId=crypto.randomUUID()}={}){
- if(!db||typeof queue.addJob!=='function'||typeof queue.createWorker!=='function'||!provider||typeof provider.send!=='function')throw new TypeError('Invalid campaign worker configuration');
+function createCampaignWorker({db,queue=queueService,provider=createProvider(),sendPush=pushService.sendPushToUser,clock=()=>Date.now(),instanceId=crypto.randomUUID()}={}){
+ if(!db||typeof queue.addJob!=='function'||typeof queue.createWorker!=='function'||!provider||typeof provider.send!=='function'||typeof sendPush!=='function')throw new TypeError('Invalid campaign worker configuration');
  async function loadPrepared(_db,ids){
-  const ref=db.collection('organizations').doc(ids.orgId).collection('campaigns').doc(ids.campaignId).collection('recipients').doc(ids.contactId);
-  const doc=await ref.get();if(!doc.exists)return null;
-  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments};
+  const campaign=db.collection('organizations').doc(ids.orgId).collection('campaigns').doc(ids.campaignId),ref=campaign.collection('recipients').doc(ids.contactId);
+  const [doc,camp]=await Promise.all([ref.get(),campaign.get()]);if(!doc.exists||!camp.exists)return null;
+  const data=doc.data();return {message:data.preparedMessage,segments:data.preparedSegments,channelPolicy:camp.data().channelPolicy};
  }
  async function process(job){
   const ids=job?.data;if(!validIds(ids))throw Object.assign(new Error('Invalid task references'),{code:'INVALID_REFERENCE'});
   return processTask({db,ids,workerId:instanceId,outbox,throttle,loadPrepared,now:clock,
-   dispatch:input=>dispatchSms({...input,sendOnce:message=>provider.send(message)}),finalize:finalizeRecipient,completeCampaign:credits.close});
+   dispatch:input=>dispatchSms({...input,sendOnce:message=>provider.send(message)}),finalize:finalizeRecipient,
+   deliverInApp:input=>deliverApp({...input,sendPush}),
+   readApp:async(_db,x)=>{const snap=await db.collection('messages').doc(x.messageId).get();if(!snap.exists||snap.data().orgId!==x.orgId||snap.data().campaignId!==x.campaignId)throw Error('App message mismatch');return snap.data().status==='seen';},
+   completeCampaign:async(_db,x)=>{const snap=await db.collection('organizations').doc(x.orgId).collection('campaigns').doc(x.campaignId).get();if(!snap.exists)throw Error('Campaign missing');if(snap.data().channelPolicy==='app_only')return;return credits.close(db,x);}});
  }
  let recoveryTimer=null,recoveryBusy=false,worker=null,started=false;
  async function recoveryTick(){

@@ -1,11 +1,11 @@
 'use strict';
 const assert=require('assert'),{processTask}=require('../services/orgCampaignWorker');
 const ids={orgId:'o',campaignId:'c',contactId:'r'};
-async function run({lease={acquired:true,leaseId:'lease'},slot={allowed:true},prepared={message:'Bonjour',segments:1},result={state:'sent'},throws=false,finishResult,owns=true}={}){
+async function run({lease={acquired:true,leaseId:'lease'},slot={allowed:true},prepared={message:'Bonjour',segments:1,channelPolicy:'sms_only'},result={state:'sent'},throws=false,finishResult,owns=true}={}){
  let calls=[],sent=0;
  const outbox={acquire:async()=>lease,ownsLease:async()=>owns,finish:async(_db,_ids,options)=>{calls.push(options);return finishResult||{updated:true,status:options.outcome==='retry'?'pending':options.outcome};}};
  const throttle={reserveSlot:async()=>slot};
- const resultOut=await processTask({db:{},ids,workerId:'w',outbox,throttle,now:()=>1000,loadPrepared:async()=>prepared,finalize:async()=>({updated:true}),completeCampaign:async()=>({}),dispatch:async()=>{sent++;if(throws)throw Error('network');return result;}});
+ const resultOut=await processTask({db:{},ids,workerId:'w',outbox,throttle,now:()=>1000,loadPrepared:async()=>prepared,finalize:async()=>({updated:true}),completeCampaign:async()=>({}),deliverInApp:async()=>({state:'unlinked'}),readApp:async()=>false,dispatch:async()=>{sent++;if(throws)throw Error('network');return result;}});
  return {result:resultOut,calls,sent};
 }
 (async()=>{

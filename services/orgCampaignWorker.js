@@ -4,8 +4,8 @@
  * campaign preparation, cancellation and provider reconciliation are complete.
  * All dependencies are injected; individual SMS workers are never used here.
  */
-async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, dispatch, finalize, completeCampaign, now = () => Date.now(), leaseMs = 120000 }) {
-  if (!db || !ids || !outbox || !throttle || typeof loadPrepared !== 'function' || typeof dispatch !== 'function' || typeof finalize !== 'function' || typeof completeCampaign !== 'function' || typeof now !== 'function') throw new TypeError('Missing worker dependencies');
+async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, dispatch, finalize, completeCampaign, deliverInApp, readApp, now = () => Date.now(), leaseMs = 120000 }) {
+  if (!db || !ids || !outbox || !throttle || typeof loadPrepared !== 'function' || typeof dispatch !== 'function' || typeof finalize !== 'function' || typeof completeCampaign !== 'function' || typeof deliverInApp !== 'function' || typeof readApp !== 'function' || typeof now !== 'function') throw new TypeError('Missing worker dependencies');
   const lease=await outbox.acquire(db,ids,{workerId,now:now(),leaseMs});
   if (!lease.acquired) return {status:'skipped',reason:lease.reason};
   const finish=async (outcome,options={})=>{
@@ -21,6 +21,19 @@ async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, 
   try {
     const prepared=await loadPrepared(db,ids);
     if (!prepared || typeof prepared.message !== 'string' || !prepared.message.trim() || !Number.isSafeInteger(prepared.segments) || prepared.segments < 1) return await finishRecipient('skipped_invalid');
+    if (!['sms_only','app_only','app_then_sms'].includes(prepared.channelPolicy)) return await finishRecipient('failed');
+    if (prepared.channelPolicy!=='sms_only') {
+      const app=await deliverInApp({db,orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,message:prepared.message,now:now()});
+      if (app?.state==='opted_out') return await finishRecipient('skipped_optout');
+      if (app?.state==='unlinked' && prepared.channelPolicy==='app_only') return await finishRecipient('skipped_invalid');
+      if (app?.state!=='unlinked') {
+        if (!app || !['sent','already_sent'].includes(app.state) || !Number.isSafeInteger(app.fallbackAt)) return finish('uncertain');
+        if (prepared.channelPolicy==='app_only') return await finishRecipient('app_read');
+        const remaining=app.fallbackAt-now();
+        if (remaining>0) return finish('retry',{retryDelayMs:remaining});
+        if (await readApp(db,{orgId:ids.orgId,campaignId:ids.campaignId,messageId:app.messageId})) return await finishRecipient('app_read');
+      }
+    }
     const slot=await throttle.reserveSlot(db,{now:now()});
     if (!slot.allowed) {
       if (!Number.isSafeInteger(slot.retryAfterMs) || slot.retryAfterMs < 1) return finish('failed');
@@ -29,7 +42,7 @@ async function processTask({ db, ids, workerId, outbox, throttle, loadPrepared, 
     }
     if (!await outbox.ownsLease(db,ids,{workerId,leaseId:lease.leaseId,now:now()})) return {status:'uncertain',reason:'LEASE_LOST'};
     const result=await dispatch({db,orgId:ids.orgId,campaignId:ids.campaignId,contactId:ids.contactId,message:prepared.message,segments:prepared.segments});
-    const statuses={sent:'sent',finished:'sent',opted_out:'skipped_optout',invalid:'skipped_invalid',insufficient_reservation:'failed'};
+    const statuses={sent:'sent',finished:'sent',opted_out:'skipped_optout',invalid:'skipped_invalid',read_in_app:'app_read',insufficient_reservation:'failed'};
     const status=result && statuses[result.state];
     if (!status) return finish('uncertain');
     // Counter update is idempotent and must precede completing the outbox task.
