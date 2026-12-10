@@ -5,7 +5,8 @@
 ## Déjà développé et testé en mémoire
 
 - Contrat OpenAPI, modèle de données et définitions d'index.
-- Middleware RBAC et ébauche isolée de création, lecture et modification d'organisation.
+- Middleware RBAC et routes isolées de création, lecture et modification d'organisation.
+- CRUD isolés pour les contacts et modèles ; les contacts appliquent une déduplication transactionnelle et conservent les oppositions après suppression/réimport. Ces routes ne sont pas montées.
 - Parseur CSV, validation E.164 et estimation des segments et crédits.
 - Primitives transactionnelles de réservation, allocation par destinataire, capture et remboursement de crédits. Une allocation ambiguë empêche la libération de la réservation.
 - Garde expérimental par destinataire : un envoi déjà tenté ou ambigu n'est pas automatiquement répété ; la capture de crédits est idempotente. Ce garde nécessite un fournisseur injecté qui n'effectue qu'une seule tentative réseau.
@@ -13,7 +14,7 @@
 
 ## Bloquants avant activation
 
-1. Monter et tester les routes organisations, invitations, contacts, listes, modèles, CSV, campagnes, crédits et statistiques. Les opérations OTP/invitation et import asynchrone ne sont pas implémentées.
+1. Intégrer et tester les routes organisations, invitations, contacts, listes, modèles, CSV, campagnes, crédits et statistiques. Les opérations OTP/invitation et import asynchrone ne sont pas implémentées.
 2. Intégrer les primitives dans BullMQ, les reprises durables, les planifications, l'annulation et la limitation globale d'envoi ; tester avec Redis et Firestore réels en environnement isolé. Le garde expérimental n'est pas un worker complet.
 3. Implémenter les adaptateurs SMS et les webhooks authentifiés de livraison et de désinscription, y compris la réponse STOP unique et le suivi jusqu'à confirmation de livraison. Les primitives STOP ne sont pas branchées au webhook.
 4. SMSGate réessaie actuellement certaines erreurs réseau et ne garantit pas une idempotence durable par référence client. Il faut un chemin d'envoi à tentative unique et une procédure de réconciliation fournisseur pour tout résultat ambigu. Sans cela, un redémarrage peut créer un doublon ou laisser un message en attente ; ne pas promettre un envoi exactement une fois.
@@ -27,6 +28,8 @@ Tests isolés :
 ```sh
 node test/org-rbac-tests.js
 node test/org-routes-tests.js
+node test/org-contacts-routes-tests.js
+node test/org-templates-routes-tests.js
 node test/org-estimate-import-tests.js
 node test/org-credits-ledger-tests.js
 node test/org-campaign-dispatch-tests.js
