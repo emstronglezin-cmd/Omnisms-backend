@@ -9,7 +9,7 @@ function doc(path) {
   async update(obj) { const current=documents.get(path); for (const [key,value] of Object.entries(obj)) { const parts=key.split('.'); if (parts.length===2) current[parts[0]][parts[1]]=value; else current[key]=value; } } };
 }
 function collection(path) { return { doc:id => doc(path+'/'+(id || 'id'+(++counter))), where:(field,_op,value)=>({limit:n=>({get:async()=>({docs:[...documents.entries()].filter(([p,d])=>p.startsWith(path+'/')&&!p.slice(path.length+1).includes('/')&&d[field]===value).slice(0,n).map(([p])=>({id:p.split('/').pop(),data:()=>documents.get(p),ref:doc(p)}))})})}) }; }
-const db = { collection, async runTransaction(fn) { const writes=[]; const result=await fn({get:r=>r.get(),create:(r,d)=>writes.push(['create',r.path,structuredClone(d)]),delete:r=>writes.push(['delete',r.path])});for (const [op,p,d] of writes) {if(op==='delete')documents.delete(p);else documents.set(p,d);}return result; } };
+const db = { collection, async runTransaction(fn) { const writes=[]; const result=await fn({get:r=>r.get(),create:(r,d)=>writes.push(['create',r.path,structuredClone(d)]),update:(r,d)=>writes.push(['update',r.path,structuredClone(d)]),delete:r=>writes.push(['delete',r.path])});for (const [op,p,d] of writes) {if(op==='delete')documents.delete(p);else if(op==='update')documents.set(p,{...documents.get(p),...d});else documents.set(p,d);}return result; } };
 const auth=(req,res,next)=>{if (!req.headers.authorization) return res.status(401).json({error:'auth'});req.user={uid:req.headers.authorization};next();};
 for (const [p,exports] of [['../config/firebase',db],['../middleware/firebaseAuth',auth]]) {const id=require.resolve(p);require.cache[id]={id,filename:id,loaded:true,exports};}
 const app=express();app.use(express.json());app.use('/api/orgs',require('../routes/orgs'));const server=http.createServer(app);
@@ -30,6 +30,15 @@ const app=express();app.use(express.json());app.use('/api/orgs',require('../rout
  assert.equal(documents.get(`organizations/${id}/members/newuser`).role,'sender');
  assert.equal((await req('POST','/'+id+'/members/invite',{phoneE164:'+22670000000',role:'sender'},'owner')).status,409);
  assert.equal((await req('DELETE','/'+id+'/members/owner',null,'owner')).data.code,'OWNER_TRANSFER_REQUIRED');
+ assert.equal((await req('POST','/'+id+'/members/newuser/transfer-ownership',{},'sender')).status,403);
+ assert.equal((await req('POST','/'+id+'/members/no-one/transfer-ownership',{},'owner')).status,404);
+ assert.equal((await req('POST','/'+id+'/members/owner/transfer-ownership',{},'owner')).status,409);
+ assert.equal((await req('POST','/'+id+'/members/newuser/transfer-ownership',{},'owner')).status,200);
+ assert.equal(documents.get(`organizations/${id}`).ownerUid,'newuser');
+ assert.equal(documents.get(`organizations/${id}/members/newuser`).role,'owner');
+ assert.equal(documents.get(`organizations/${id}/members/owner`).role,'admin');
+ assert.equal((await req('DELETE','/'+id+'/members/newuser',null,'owner')).data.code,'OWNER_TRANSFER_REQUIRED');
+ assert.equal((await req('POST','/'+id+'/members/owner/transfer-ownership',{},'newuser')).status,200);
  assert.equal((await req('DELETE','/'+id+'/members/newuser',null,'owner')).status,200);
  assert.equal((await req('POST','/'+id+'/members/invite',{phoneE164:'+22670000001',role:'sender'},'owner')).data.code,'INVITATION_SMS_UNAVAILABLE');
  console.log('Org routes : PASS (auth, validation, création, invitations comptes existants, isolation et rôles)');

@@ -386,6 +386,34 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /orgs/{orgId}/members/{uid}/transfer-ownership:
+    post:
+      summary: Transférer la propriété à un membre existant
+      description: Réservé au propriétaire actuel. Celui-ci devient administrateur.
+      parameters:
+      - name: orgId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: uid
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Propriété transférée
+        '401':
+          description: Authentification requise
+        '403':
+          description: Propriétaire requis
+        '404':
+          description: Membre ou organisation inaccessible
+        '409':
+          description: Le membre est déjà propriétaire
+        '503':
+          description: Service indisponible
   /orgs/{orgId}/contacts:
     get:
       summary: Lister les contacts

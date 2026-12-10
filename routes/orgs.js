@@ -92,6 +92,30 @@ router.post('/:orgId/members/invite', requireOrgRole(['admin']), [
     return res.status(200).json({status:'added',uid:user.id});
   } catch(err){return fail(res,err);}
 });
+// Explicit ownership transfer is separate from membership removal. It is
+// transactionally authorized and never creates a new/unverified member.
+router.post('/:orgId/members/:uid/transfer-ownership', requireOrgRole(['owner']), async (req,res)=>{
+  const target=req.params.uid;
+  if(!target||target.includes('/')||target.length>500)return res.status(400).json({code:'INVALID_INPUT',message:'Membre invalide.'});
+  try {
+    const actorRef=req.orgRef.collection('members').doc(req.user.uid), targetRef=req.orgRef.collection('members').doc(target);
+    const outcome=await db.runTransaction(async tx=>{
+      const [org,actor,member]=await Promise.all([tx.get(req.orgRef),tx.get(actorRef),tx.get(targetRef)]);
+      if(!org.exists||!actor.exists||actor.data().role!=='owner'||org.data().ownerUid!==req.user.uid)return 'FORBIDDEN';
+      if(target===req.user.uid)return 'ALREADY_OWNER';
+      if(!member.exists||!['admin','sender'].includes(member.data().role))return 'MEMBER_NOT_FOUND';
+      const now=new Date().toISOString();
+      tx.update(req.orgRef,{ownerUid:target,updatedAt:now});
+      tx.update(actorRef,{role:'admin'});
+      tx.update(targetRef,{role:'owner'});
+      return 'TRANSFERRED';
+    });
+    if(outcome==='FORBIDDEN')return res.status(403).json({code:'INSUFFICIENT_ORG_ROLE',message:'Rôle insuffisant.'});
+    if(outcome==='MEMBER_NOT_FOUND')return res.status(404).json({code:outcome,message:'Membre introuvable.'});
+    if(outcome==='ALREADY_OWNER')return res.status(409).json({code:outcome,message:'Membre déjà propriétaire.'});
+    return res.json({ok:true,ownerUid:target});
+  }catch(err){return fail(res,err);}
+});
 router.delete('/:orgId/members/:uid', requireOrgRole(['admin']), async (req,res)=>{
   try {
     const target=req.params.uid;
