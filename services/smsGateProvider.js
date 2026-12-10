@@ -221,7 +221,7 @@ function mapState(smsgateState) {
  * @returns {Promise<{success:boolean, gatewayMessageId?:string, state?:string, provider:string, statusCode?:number, error?:string, ambiguous?:boolean}>}
  */
 async function sendSMS(p = {}) {
-  const { to, text, messageId = null, ttl = null } = p;
+  const { to, text, messageId = null, ttl = null, singleAttempt = false } = p;
   if (!to || !text) {
     return { success: false, provider: 'smsgate', error: 'to et text requis' };
   }
@@ -229,14 +229,20 @@ async function sendSMS(p = {}) {
     return { success: false, provider: 'smsgate', error: 'SMSGATE_BASE_URL/USERNAME/PASSWORD manquants', statusCode: 503 };
   }
   if (!isValidPhone(to)) {
-    logger.warn('[SMSGate] Numéro invalide rejeté localement', { to: maskPhone(to) });
+    logger.warn('[SMSGate] Numéro invalide rejeté localement', { to: singleAttempt ? '[invalid]' : maskPhone(to) });
     return { success: false, provider: 'smsgate', error: 'INVALID_PHONE', statusCode: 400 };
   }
 
   const c = cfg();
+  // Organisation campaigns use a non-retryable transport attempt. Keep the
+  // historical retry behaviour and masked logs unchanged for existing callers.
+  const maskedTo = singleAttempt ? require('crypto').createHash('sha256').update(String(to)).digest('hex') : maskPhone(to);
 
   // Résultat ambigu précédent pour ce message → vérifier avant de renvoyer
   const previousGwId = memoGet(messageId);
+  if (previousGwId && singleAttempt) {
+    return { success: true, gatewayMessageId: previousGwId, state: 'pending', provider: 'smsgate', deduped: true };
+  }
   if (previousGwId) {
     try {
       const st = await checkStatus(previousGwId);
@@ -255,7 +261,7 @@ async function sendSMS(p = {}) {
   if (ttl) payload.ttl = Math.min(Math.max(Number(ttl) || 3600, 60), 86400);
   if (c.deviceId) payload.deviceId = c.deviceId;
 
-  logger.info('[SMSGATE] Sending SMS', { to: maskPhone(to), deviceId: c.deviceId || null, ttl: payload.ttl || null, messageId: messageId ? String(messageId).slice(0, 12) : null });
+  logger.info('[SMSGATE] Sending SMS', { to: maskedTo, deviceId: c.deviceId || null, ttl: payload.ttl || null, messageId: messageId ? String(messageId).slice(0, 12) : null });
   let lastRejection = 0; // dernier statut HTTP d'authentification rejetée
   const t0 = Date.now(); // mesure du délai backend → acceptation SMSGate
   for (let attempt = 1; attempt <= 4; attempt++) {
@@ -296,18 +302,18 @@ async function sendSMS(p = {}) {
         continue;
       }
       if (out.status === 429) {
-        logger.warn('[SMSGATE] SMS failed (limite fournisseur 429)', { to: maskPhone(to) });
+        logger.warn('[SMSGATE] SMS failed (limite fournisseur 429)', { to: maskedTo });
         return { success: false, provider: 'smsgate', statusCode: 429, error: 'RATE_LIMITED' };
       }
       if (out.status >= 500) {
         // Ambigu : l'API a pu accepter le message malgré l'erreur
-        logger.warn('[SMSGATE] Gateway unavailable (HTTP 5xx — résultat ambigu)', { status: out.status, to: maskPhone(to) });
+        logger.warn('[SMSGATE] Gateway unavailable (HTTP 5xx — résultat ambigu)', { status: out.status, to: maskedTo });
         return { success: false, provider: 'smsgate', statusCode: out.status, error: 'PROVIDER_ERROR', ambiguous: true };
       }
       if (!out.ok) {
         const authUsed = cfg().authMode === 'basic' ? 'Basic' : 'JWT';
         const host = _hostOf(c.baseUrl);
-        logger.warn('[SMSGATE] SMS failed (rejet fournisseur)', { status: out.status, auth: authUsed, server: host, to: maskPhone(to) });
+        logger.warn('[SMSGATE] SMS failed (rejet fournisseur)', { status: out.status, auth: authUsed, server: host, to: maskedTo });
         const detail = (out.body && (out.body.message || out.body.error)) || `HTTP_${out.status}`;
         return { success: false, provider: 'smsgate', statusCode: out.status,
           error: out.status === 401
@@ -320,20 +326,20 @@ async function sendSMS(p = {}) {
       if (Array.isArray(gwId)) gwId = gwId[0];
       if (gwId && typeof gwId === 'object') gwId = gwId.id;
       if (!gwId) {
-        logger.warn('[SMSGATE] SMS failed (réponse sans id — ambigu)', { to: maskPhone(to) });
+        logger.warn('[SMSGATE] SMS failed (réponse sans id — ambigu)', { to: maskedTo });
         return { success: false, provider: 'smsgate', statusCode: out.status, error: 'NO_MESSAGE_ID', ambiguous: true };
       }
 
       memoSet(messageId, String(gwId));
-      logger.info('[SMSGATE] SMS accepted', { to: maskPhone(to), gatewayMessageId: String(gwId).slice(0, 12), ttl: payload.ttl || null, durationMs: Date.now() - t0 });
+      logger.info('[SMSGATE] SMS accepted', { to: maskedTo, gatewayMessageId: String(gwId).slice(0, 12), ttl: payload.ttl || null, durationMs: Date.now() - t0 });
       return { success: true, gatewayMessageId: String(gwId), state: 'pending', provider: 'smsgate', statusCode: out.status };
     } catch (err) {
       const aborted = err && (err.name === 'AbortError' || err.name === 'TimeoutError');
-      if (attempt === 1 && !aborted) {
+      if (attempt === 1 && !aborted && !singleAttempt) {
         // erreur réseau ponctuelle → un seul retry immédiat
         continue;
       }
-      logger.error('[SMSGATE] Gateway unavailable (réseau/timeout)', { to: maskPhone(to), error: aborted ? `timeout après ${c.timeoutMs} ms` : err.message });
+      logger.error('[SMSGATE] Gateway unavailable (réseau/timeout)', { to: maskedTo, error: aborted ? `timeout après ${c.timeoutMs} ms` : err.message });
       return { success: false, provider: 'smsgate', statusCode: 0, error: aborted ? 'TIMEOUT' : 'NETWORK_ERROR', ambiguous: true };
     }
   }
