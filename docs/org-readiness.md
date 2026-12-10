@@ -47,3 +47,9 @@ node test/org-optout-tests.js
 ```
 
 Ces tests utilisent des mocks en mémoire. Ils ne vérifient ni transactions Firestore concurrentes réelles, ni SMSGate, ni Firebase Messaging, ni Redis/BullMQ, ni paiement en production.
+
+## Compléments et limites opérationnelles
+
+- L'import CSV isolé traite au plus 500 lignes de façon synchrone ; au-delà il refuse sans écriture tant qu'un worker durable n'est pas intégré. En cas de panne durant un import, les lignes déjà enregistrées restent présentes et le rapport indique le nombre importé.
+- L'outbox et le limiteur sont expérimentaux, non branchés. Une expiration de bail ne prouve pas qu'un envoi n'a pas eu lieu : une reprise ne doit jamais renvoyer automatiquement sans réconciliation du résultat fournisseur. Le limiteur couvre uniquement les futurs envois organisation qui l'appelleraient, pas le trafic individuel existant ; il suppose des horloges synchronisées.
+- Les routes organisation restent non montées, les index non déployés et l'ensemble non validé sur Firestore ou fournisseurs réels. Aucune mise en production n'est revendiquée.
