@@ -4,6 +4,7 @@ const express=require('express');
 const {body,validationResult}=require('express-validator');
 const {firestore}=require('firebase-admin');
 const db=require('../config/firebase');
+const listResolver=require('../services/orgListResolver');
 const requireOrgRole=require('../middleware/requireOrgRole');
 const {logger}=require('../middleware/logger');
 const router=express.Router({mergeParams:true});
@@ -26,17 +27,7 @@ function selection(contactIds,tagFilter){
  return tagFilter!==undefined?{tagFilter:tagFilter.map(x=>x.trim())}:{contactIds:contactIds||[]};
 }
 // Reads the current set so deleted contacts do not appear in list results.
-async function resolveContacts(orgRef,def){
- if(Array.isArray(def.tagFilter)){
-  const snap=await orgRef.collection('contacts').where('tags','array-contains-any',def.tagFilter).limit(5001).get();
-  if(snap.docs.length>5000)throw Object.assign(new Error('Too large'),{code:'LIST_TOO_LARGE'});
-  return snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
- }
- const ids=Array.isArray(def.contactIds)?def.contactIds:[];
- if(!ids.length)return [];
- const snaps=await db.getAll(...ids.map(id=>orgRef.collection('contacts').doc(id)));
- return snaps.filter(d=>d.exists).map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
-}
+async function resolveContacts(orgRef,def){ return listResolver.resolveContacts(db,orgRef,def); }
 async function countChecked(orgRef,def){
  const contacts=await resolveContacts(orgRef,def);
  if(def.contactIds&&contacts.length!==def.contactIds.length)throw Object.assign(new Error('Missing contact'),{code:'INVALID_CONTACT'});
