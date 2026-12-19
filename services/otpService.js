@@ -340,6 +340,7 @@ module.exports = {
   sendOtp,
   verifyOtp,
   generateOtpCode,
+  resolveTransport, // réutilisé par la réinitialisation de mot de passe (même posture de sécurité)
   _setTransportForTests,
   _config: () => ({ OTP_TTL_MS, OTP_COOLDOWN_MS, OTP_MAX_TRIES, OTP_PER_PHONE_H, OTP_PER_IP_H }),
 };

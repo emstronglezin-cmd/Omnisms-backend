@@ -327,9 +327,15 @@ function loadOptional(routePath, mount) {
 }
 
 /* ── Auth ────────────────────────────────────────────────── */
-app.use('/api/auth', authLimiter, requireJson, googleAuthRoutes);
-app.use('/api/auth', authLimiter, requireJson, authRoutes);
-app.use('/api/auth', authLimiter, requireJson, require('./routes/otp'));  // Vérification du numéro (send/verify/status/change)
+/* FIX : authLimiter était monté 4× (une fois par routeur) — chaque requête
+   /api/auth comptait 4× vers la limite (30 → ~7 effectives). Un seul mount. */
+const authApi = express.Router();
+authApi.use(requireJson, authLimiter);
+authApi.use(googleAuthRoutes);
+authApi.use(authRoutes);
+authApi.use(require('./routes/otp'));             // Vérification du numéro (send/verify/status/change)
+authApi.use(require('./routes/passwordReset'));   // Mot de passe oublié (forgot/reset par SMS)
+app.use('/api/auth', authApi);
 app.use('/auth',     authLimiter, requireJson, authRoutes);  // retrocompat
 
 /* ── Contacts v2 ─────────────────────────────────────────── */

@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.9.0] - 2026-12-10 — Mot de passe oublié + fix rate limiter
+
+### ✅ Added
+
+#### Réinitialisation de mot de passe par SMS (« mot de passe oublié »)
+- **`POST /api/auth/password/forgot`** `{phone}` → code 6 chiffres par SMS (même transporteur que l'OTP d'inscription). Réponse **neutre** pour les numéros sans compte actif (aucune énumération), aucun SMS pour les comptes supprimés, fail-closed si le transporteur est absent (503, jamais de faux succès).
+- **`POST /api/auth/password/reset`** `{phone, code, newPassword}` → vérification transactionnelle (temps constant, TTL 10 min, 5 essais max, cooldown 60 s, limites 5/h par numéro et 20/h par IP), bcrypt(12), `passwordChangedAt`, code à usage unique.
+- Un compte Google peut définir un mot de passe (possession du SIM prouvée par SMS) ; les comptes supprimés ne reçoivent aucun code.
+- Service : `services/passwordResetService.js` (collection `password_reset_codes`, codes hachés HMAC-SHA256, jamais journalisés) ; routes : `routes/passwordReset.js`.
+- Tests E2E (`test/password-reset-tests.js`, 9 vérifications) : neutralité anti-énumération, cooldown, essais comptés, bcrypt mis à jour, **connexion avec le nouveau mot de passe**, rejeu refusé, compte Google.
+
+#### Guide de migration organisations
+- `docs/GUIDE_MIGRATION_ORGANISATIONS.md` : parcours complet (création → membres → contacts → campagnes → annulation/reprise → crédits → stats), protection du compte propriétaire, statut de vérification de la page de paiement.
+
+### 🛠 Fixed
+
+- **`/api/auth` : authLimiter monté 4×** (une fois par routeur : google, auth, otp) — chaque requête comptait 4× vers la limite de 30/15 min (≈7 requêtes effectives). Monté désormais une seule fois (`authApi` router) ; `AUTH_RATE_LIMIT_MAX` redevient le vrai plafond.
+
+### 🔎 Verified (paiement)
+
+- Production : `payments: ACTIVE`, identité de paiement liée au JWT (`IDENTITY_MISMATCH` sinon), webhook org fail-closed, activation Premium exige confirmation SaaSPay serveur + idempotence (anti-replay), tarifs serveur uniquement. Recommandation tracée : `PAYMENT_WEBHOOK_REQUIRE_SIGNATURE=true` (secret déjà configuré).
+
 ## [4.8.0] - 2026-12-10 — Activation Organisations
 
 ### ✅ Added
