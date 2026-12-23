@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.10.0] - 2026-12-10 — Anti-blocage SIM (simGuard + pool multi-SIM)
+
+### ✅ Added
+
+#### Service simGuard (`services/simGuard.js`) — éviter la suspension opérateur des SIM passerelles
+- **Heures creuses** (`SIM_QUIET_HOURS`, défaut 22-06, TZ SIM configurable) : aucun envoi organisation la nuit — les tâches sont **différées au matin** via l'outbox (retry prouvé avant envoi : 0 SMS, 0 crédit consommé).
+- **Warm-up progressif** (`SIM_WARMUP_*`) : SIM neuve plafonnée à 50 SMS/jour puis +50/jour jusqu'à la capacité matérielle — la montée en charge brutale est le principal déclencheur de blocage.
+- **Jitter anti-pattern** (`SIM_JITTER_FACTOR=0.5`) : intervalle d'envoi randomisé — des cadences parfaitement fixes sont un signal robotique pour les opérateurs.
+- Composition avec le throttle campagnes (`composeThrottle`) : l'ordre « heures creuses → throttle global → envoi » est garanti ; drapeau `SIM_GUARD_ENABLED` (comportement historique sinon).
+
+#### Pool multi-SIM raccordé aux campagnes organisation
+- `workers/campaignWorker.js` envoie désormais via `gatewayPool.sendViaPool` quand `GATEWAY_POOL_ENABLED=true` : **rotation du volume sur plusieurs téléphones/SIM** (least-loaded), failover sur échec franc, circuit breaker existant.
+- **Anti-doublon** : un résultat ambigu (timeout/5xx) interrompt le failover (`stopPool`) — basculer sur une autre SIM risquerait un second envoi ; réconciliation obligatoire (statuts `uncertain` inchangés).
+- Ciblage par appareil : `sendSMS({deviceId})` (override par appel) et `SmsGateProvider.send({deviceId})` — le payload SMSGate porte le `deviceId` de la SIM choisie par le pool.
+- Capacité effective par SIM bornée par le warm-up dans `listAvailableDevices` (filtre + ratio de charge).
+
+#### Diagnostic & documentation
+- `GET /api/diag/sim-guard` (x-admin-key) : config simGuard + état du pool (appareils, breaker, volume du jour).
+- `docs/ANTI_BLOCAGE_SIM.md` : guide opérationnel complet (signaux de blocage, planning warm-up, ajout d'appareils au pool, hygiène de contenu, route officielle opérateur/ARCEP, procédure de déblocage).
+- render.yaml : variables anti-blocage activées par défaut (heures creuses, warm-up, jitter) ; `GATEWAY_POOL_ENABLED` en `sync:false` (à activer après enregistrement de ≥ 2 appareils).
+
+### 🧪 Tests
+- `test/sim-guard-tests.js` (8 vérifications) : fenêtres nocturnes + différés, drapeau désactivation, paliers warm-up, bornes du jitter, différé du worker sans envoi ni crédit, failover interrompu sur ambigu / bascule sur échec franc, capacité warm-up dans le pool, diagnostic.
+- Non-régression : 34/35 suites org, pool, worker, publish-worker E2E, `npm test` — toutes vertes.
+
 ## [4.9.0] - 2026-12-10 — Mot de passe oublié + fix rate limiter
 
 ### ✅ Added

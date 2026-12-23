@@ -178,6 +178,33 @@ services:
         value: "true"
       - key: ORG_CAMPAIGN_WORKER_ENABLED
         value: "true"
+
+      # ── Anti-blocage SIM (simGuard) — éviter la suspension opérateur ──
+      # Heures creuses + warm-up progressif + jitter (docs/ANTI_BLOCAGE_SIM.md)
+      - key: SIM_GUARD_ENABLED
+        value: "true"
+      - key: SIM_QUIET_HOURS
+        value: "22-06"          # aucun envoi org 22h → 6h (différé au matin)
+      - key: SIM_TZ_OFFSET_MINUTES
+        value: "0"              # Burkina Faso = UTC+0 sans DST
+      - key: SIM_WARMUP_ENABLED
+        value: "true"
+      - key: SIM_WARMUP_START_CAP
+        value: "50"             # SIM neuve : 50 SMS/jour maximum au 1er jour
+      - key: SIM_WARMUP_DAILY_INCREMENT
+        value: "50"             # +50/jour → plafond atteint en ~10 jours
+      - key: SIM_JITTER_FACTOR
+        value: "0.5"            # intervalle d'envoi randomisé ±50 %
+
+      # ── Pool multi-SIM (≥ 2 téléphones passerelle) ─────────────────
+      # Activer UNIQUEMENT après enregistrement des appareils dans
+      # gateway_devices (heartbeats) — sinon aucun appareil disponible.
+      - key: GATEWAY_POOL_ENABLED
+        sync: false
+      - key: GW_DEFAULT_DAILY_CAPACITY
+        value: "500"
+      - key: GW_DEFAULT_MIN_INTERVAL_MS
+        value: "30000"          # ≥ 30 s entre 2 envois d'une même SIM
       # STOP organisation entrant : activer UNIQUEMENT si la passerelle SMS
       # signe correctement les webhooks (HMAC) — sinon laisser désactivé.
       - key: ORG_STOP_ENABLED

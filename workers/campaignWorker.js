@@ -14,6 +14,8 @@ const {createProvider}=require('../services/sms');
 const credits=require('../services/orgCreditsLedger');
 const {deliverApp}=require('../services/orgAppDelivery');
 const pushService=require('../services/pushService');
+const simGuard=require('../services/simGuard');
+const gatewayPool=require('../services/gatewayPool');
 const {logger}=require('../middleware/logger');
 const NAME='org-campaign-send';
 function validIds(x){return x&&['orgId','campaignId','contactId'].every(k=>typeof x[k]==='string'&&x[k].length>0&&x[k].length<=500&&!x[k].includes('/'));}
@@ -32,8 +34,23 @@ function createCampaignWorker({db,queue=queueService,provider=createProvider(),s
  }
  async function process(job){
   const ids=job?.data;if(!validIds(ids))throw Object.assign(new Error('Invalid task references'),{code:'INVALID_REFERENCE'});
-  return processTask({db,ids,workerId:instanceId,outbox,throttle,loadPrepared,now:clock,
-   dispatch:input=>dispatchSms({...input,sendOnce:message=>provider.send(message)}),finalize:finalizeRecipient,
+  // Envoi SMS : via le POOL multi-SIM (rotation, failover, anti-blocage) quand
+ // GATEWAY_POOL_ENABLED=true — sinon le provider mono-appareil historique.
+ // Un résultat ambigu (timeout/5xx) interrompt le failover (anti-doublon) et
+ // remonte en réconciliation ; les échecs francs basculent sur la SIM suivante.
+ async function sendOnceViaProvider(message){
+  if(!gatewayPool.isEnabled())return provider.send(message);
+  const outcome=await gatewayPool.sendViaPool({db,payload:{to:message.to,text:message.body,messageId:message.clientRef},
+   send:async(dev,payload)=>{
+    const r=await provider.send({to:payload.to,body:payload.text,clientRef:payload.messageId,deviceId:dev.id});
+    if(r&&r.providerMessageId)return{success:true,providerMessageId:r.providerMessageId};
+    return{success:false,ambiguous:!!(r&&r.ambiguous),stopPool:!!(r&&r.ambiguous),error:(r&&r.code)||'SEND_FAILED'};
+   }});
+  if(outcome.success&&outcome.result&&outcome.result.providerMessageId)return{providerMessageId:outcome.result.providerMessageId,deviceId:outcome.deviceId};
+  return{ambiguous:true};
+ }
+ return processTask({db,ids,workerId:instanceId,outbox,throttle:simGuard.composeThrottle(throttle),loadPrepared,now:clock,
+   dispatch:input=>dispatchSms({...input,sendOnce:sendOnceViaProvider}),finalize:finalizeRecipient,
    finalizeCancelled:finalizeCancelledRecipient,
    deliverInApp:input=>deliverApp({...input,sendPush}),
    readApp:async(_db,x)=>{const snap=await db.collection('messages').doc(x.messageId).get();if(!snap.exists||snap.data().orgId!==x.orgId||snap.data().campaignId!==x.campaignId)throw Error('App message mismatch');return snap.data().status==='seen';},

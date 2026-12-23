@@ -22,6 +22,7 @@
 
 const { logger } = require('../middleware/logger');
 const { metricsService } = require('./metrics');
+const simGuard = require('./simGuard');
 
 const BREAKER_THRESHOLD = Math.max(1, parseInt(process.env.GW_BREAKER_THRESHOLD, 10) || 3);
 const BREAKER_OPEN_MS = Math.max(30 * 1000, parseInt(process.env.GW_BREAKER_OPEN_MS, 10) || 5 * 60 * 1000);
@@ -70,16 +71,22 @@ async function listAvailableDevices(dbParam) {
       if (dev.dayKey !== today) { dev.messagesSentToday = 0; dev.dayKey = today; }
       return dev;
     })
+    .map((dev) => {
+      // Anti-blocage : capacité effective bornée par le warm-up progressif
+      // de la SIM (simGuard). Hors warm-up → capacity d'origine (inchangé).
+      const warm = simGuard.warmUpCapFor(dev, { now });
+      return { ...dev, effectiveCapacity: warm.cap, warmUpDay: warm.day };
+    })
     .filter((dev) => {
       if (dev.status !== 'online') return false;
       if (dev.lastHeartbeatAt && now - new Date(dev.lastHeartbeatAt).getTime() > HEARTBEAT_STALE_MS) return false; // appareil muet
       if (dev.breaker === 'open' && dev.breakerUntil && new Date(dev.breakerUntil).getTime() > now) return false; // breaker ouvert
-      if ((Number(dev.messagesSentToday) || 0) >= (Number(dev.dailyCapacity) || 500)) return false; // capacité jour atteinte
+      if ((Number(dev.messagesSentToday) || 0) >= dev.effectiveCapacity) return false; // capacité jour (warm-up inclus) atteinte
       return true;
     })
     .sort((a, b) => {
-      const ra = (Number(a.messagesSentToday) || 0) / (Number(a.dailyCapacity) || 500);
-      const rb = (Number(b.messagesSentToday) || 0) / (Number(b.dailyCapacity) || 500);
+      const ra = (Number(a.messagesSentToday) || 0) / (a.effectiveCapacity || 500);
+      const rb = (Number(b.messagesSentToday) || 0) / (b.effectiveCapacity || 500);
       return ra - rb;
     });
 }
@@ -102,9 +109,12 @@ async function sendViaPool({ db, payload, send }) {
 
   for (const dev of devices) {
     const minInterval = Math.max(0, Number(dev.minIntervalMs) || 0);
-    const cadence = await rateStore.hit(`gwdev:${dev.id}`, Math.max(minInterval, 1000), 1);
+    // Anti-blocage : intervalle randomisé (jamais exactement identique) —
+    // des cadences parfaitement fixes sont un signal robotique pour l'opérateur.
+    const interval = simGuard.jitteredIntervalMs(minInterval);
+    const cadence = await rateStore.hit(`gwdev:${dev.id}`, Math.max(interval, 1000), 1);
     if (!cadence.allowed) {
-      logger.info('[GatewayPool] cadence cooldown → appareil sauté', { device: dev.id, minIntervalMs: minInterval });
+      logger.info('[GatewayPool] cadence cooldown → appareil sauté', { device: dev.id, minIntervalMs: minInterval, jitteredMs: interval });
       continue;
     }
     tried.push(dev.id);
@@ -121,6 +131,13 @@ async function sendViaPool({ db, payload, send }) {
     }
     lastResult = result;
     await _onFailure(db, dev, result);
+    // Résultat AMBIGU (timeout/5xx) : on ne sait pas si le SMS est parti.
+    // Basculer sur une AUTRE SIM risquerait un doublon → arrêt du pool,
+    // réconciliation requise (le statut fournisseur doit être vérifié).
+    if (result.stopPool) {
+      logger.warn('[GatewayPool] résultat ambigu — failover interrompu (anti-doublon)', { device: dev.id });
+      break;
+    }
   }
   return { success: false, result: lastResult, tried };
 }

@@ -221,7 +221,7 @@ function mapState(smsgateState) {
  * @returns {Promise<{success:boolean, gatewayMessageId?:string, state?:string, provider:string, statusCode?:number, error?:string, ambiguous?:boolean}>}
  */
 async function sendSMS(p = {}) {
-  const { to, text, messageId = null, ttl = null, singleAttempt = false } = p;
+  const { to, text, messageId = null, ttl = null, singleAttempt = false, deviceId = null } = p;
   if (!to || !text) {
     return { success: false, provider: 'smsgate', error: 'to et text requis' };
   }
@@ -259,9 +259,11 @@ async function sendSMS(p = {}) {
     withDeliveryReport: true,
   };
   if (ttl) payload.ttl = Math.min(Math.max(Number(ttl) || 3600, 60), 86400);
-  if (c.deviceId) payload.deviceId = c.deviceId;
+  // Appareil ciblé : override par appel (pool multi-SIM) sinon valeur configurée
+  const targetDevice = deviceId || c.deviceId;
+  if (targetDevice) payload.deviceId = targetDevice;
 
-  logger.info('[SMSGATE] Sending SMS', { to: maskedTo, deviceId: c.deviceId || null, ttl: payload.ttl || null, messageId: messageId ? String(messageId).slice(0, 12) : null });
+  logger.info('[SMSGATE] Sending SMS', { to: maskedTo, deviceId: targetDevice || null, ttl: payload.ttl || null, messageId: messageId ? String(messageId).slice(0, 12) : null });
   let lastRejection = 0; // dernier statut HTTP d'authentification rejetée
   const t0 = Date.now(); // mesure du délai backend → acceptation SMSGate
   for (let attempt = 1; attempt <= 4; attempt++) {

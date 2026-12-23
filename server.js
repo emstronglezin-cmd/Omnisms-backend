@@ -424,6 +424,29 @@ app.get('/api/status', (_req, res) => {
   });
 });
 
+/* ── Diagnostic anti-blocage SIM (simGuard + pool multi-appareils) ──
+   Même protection que /api/diag : ADMIN_KEY + x-admin-key. */
+app.get('/api/diag/sim-guard', async (req, res) => {
+  const _adminKey = String(process.env.ADMIN_KEY || '').trim();
+  const _authorized = _adminKey ? timingSafeEq(req.headers['x-admin-key'], _adminKey) : false;
+  if (!_authorized) {
+    return res.status(_adminKey ? 401 : 200).json({
+      version: '4.0.0',
+      time   : new Date().toISOString(),
+      adminKeyConfigured: !!_adminKey,
+      hint   : 'Diagnostic SIM protégé — définir ADMIN_KEY et l\'en-tête x-admin-key.',
+    });
+  }
+  let pool = null;
+  try { pool = await require('./services/gatewayPool').poolStatus(); } catch (_) { pool = null; }
+  return res.json({
+    time  : new Date().toISOString(),
+    guard : require('./services/simGuard').diag(),
+    pool,
+    advice: 'Une SIM bloquée se soigne : réduire le volume, warm-up, multi-SIM, heures creuses — voir docs/ANTI_BLOCAGE_SIM.md',
+  });
+});
+
 /* ── Diagnostic endpoint (env var audit, no secret values) ── */
 app.get('/api/diag', (req, res) => {
   /* FIX sécurité (pentest v11 — MOYEN) : l'audit des variables d'environnement
