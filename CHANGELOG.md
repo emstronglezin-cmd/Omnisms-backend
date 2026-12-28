@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.11.1] - 2026-12-28 — Correction ciblée : transcription résiliente + notifications audibles
+
+### 🛠 Fixed
+
+#### Transcription audio après redéploiement (`workers/transcriptionWorker.js`)
+- **Cause prod (logs 2026-12-28 14:01) :** le job de transcription survit dans Redis (BullMQ) mais le fichier temporaire `tmp_auto_*` écrit sur le disque éphémère de Render disparaît lors d'un redéploiement/redémarrage → « FAILED — audio file not found », statut `error` définitif alors que l'audio complet est conservé en base64 dans Firestore.
+- **Correctif :** le worker réécrit le fichier depuis l'`audioUrl` base64 du document et poursuit la transcription ; si le message a DÉJÀ été transcrit (re-run après succès), le job est ignoré idempotemment (statut remis à `done`, aucun appel Groq). Le chemin historique (fichier présent / échec propre sans secours possible) est inchangé et re-testé.
+- Test : `test/transcription-fallback-tests.js` (4 vérifications).
+
+#### Notifications push silencieuses (`services/pushService.js`)
+- **Cause :** payload FCM sans `channel_id` ni `sound` → sur Android 8+, livraison dans le canal par défaut « Miscellaneous », souvent silencieux ; APNs sans `aps.sound`.
+- **Correctif :** `android.notification.channel_id` (défaut `omnisms_messages`, surchargeable via `FCM_ANDROID_CHANNEL_ID`), `sound: 'default'`, vibration par défaut ; `aps.sound: 'default'` sur APNs — dans les deux branches d'envoi. Côté app Flutter : canal `omnisms_messages` créé (IMPORTANCE_HIGH + son) et socket déconnecté proprement en arrière-plan mobile pour que le destinataire « hors ligne » reçoive le push (repo Omnisms-frontend).
+- Test : `test/push-sound-tests.js` (3 vérifications).
+
+### 🧪 Tests
+- Non-régression verte : audio-storage-v13, offline-sms, admin-payment, google-oauth, gateway-pool, sim-guard, admin-console, `npm test` (63 + 31 PASS).
+
 ## [4.11.0] - 2026-12-10 — Console d'administration : Maintenance, Annonces, Audit, Organisations
 
 ### ✅ Added

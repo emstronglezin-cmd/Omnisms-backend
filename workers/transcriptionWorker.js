@@ -129,19 +129,63 @@ async function transcriptionProcessor(job) {
   }
 
   if (!fs.existsSync(audioFilePath)) {
-    const error = `Fichier audio introuvable: ${audioFilePath}`;
-    logger.error('[Transcription] FAILED — audio file not found', {
-      jobId: job.id, messageId, audioFilePath,
-      hint: 'Vérifier que uploads/audio/ existe et que le fichier est bien sauvegardé lors de l\'upload',
-    });
-    await updateMessageStatus(messageId, {
-      transcriptionStatus : 'error',
-      transcriptionError  : error,
-    }, collection);
-    await recordAudioSmsFailure(job, messageId, collection, error); // SESSION 13
-    emitTranscriptionEvent(userId, messageId, { status: 'error', error, messageId });
-    cleanupTempFile(tempFile);
-    throw new Error(error);
+    // RÉCUPÉRATION (correctif ciblé) : le disque Render est éphémère — si un
+    // redéploiement/redémarrage survient entre l'envoi du vocal (fichier tmp
+    // écrit à la volée) et le traitement du job (qui survit dans Redis), le
+    // fichier disparaît. Le document du message conserve l'audio en base64
+    // (audioUrl « data:…;base64, ») → on réécrit le fichier au lieu d'échouer.
+    let recovered = false;
+    try {
+      const db = getDb();
+      if (db && !db._stub) {
+        const snap = await db.collection(collection).doc(String(messageId)).get();
+        const prev = (snap && snap.exists) ? (snap.data() || {}) : null;
+        // NB : l'étape 1 a déjà passé transcriptionStatus à « processing » —
+        // le test d'idempotence porte donc sur le TEXTE déjà transcrit.
+        if (prev && typeof prev.transcription === 'string' && prev.transcription) {
+          // Job déjà traité avec succès (re-run BullMQ après nettoyage du tmp) — rien à faire.
+          // On remet le statut à « done » : l'étape 1 l'avait passé à « processing ».
+          logger.info('[Transcription] Déjà transcrit — re-run ignoré (idempotent)', { jobId: job.id, messageId });
+          await updateMessageStatus(messageId, { transcriptionStatus: 'done' }, collection);
+          cleanupTempFile(tempFile);
+          return { skipped: 'already_done' };
+        }
+        const url = prev ? prev.audioUrl : null;
+        if (typeof url === 'string' && url.startsWith('data:')) {
+          const m = url.match(/^data:[^;,]+;base64,([\s\S]+)$/);
+          if (m && m[1]) {
+            const buf = Buffer.from(m[1], 'base64');
+            fs.mkdirSync(path.dirname(audioFilePath), { recursive: true });
+            fs.writeFileSync(audioFilePath, buf);
+            recovered = fs.existsSync(audioFilePath) && fs.statSync(audioFilePath).size > 0;
+            if (recovered) {
+              logger.info('[Transcription] Récupéré — audio réécrit depuis Firestore (base64)', {
+                jobId: job.id, messageId, bytes: buf.length,
+              });
+            }
+          }
+        }
+      }
+    } catch (recErr) {
+      logger.warn('[Transcription] Récupération base64 impossible (non bloquant)', {
+        jobId: job.id, messageId, error: recErr.message,
+      });
+    }
+    if (!recovered) {
+      const error = `Fichier audio introuvable: ${audioFilePath}`;
+      logger.error('[Transcription] FAILED — audio file not found', {
+        jobId: job.id, messageId, audioFilePath,
+        hint: 'Vérifier que uploads/audio/ existe et que le fichier est bien sauvegardé lors de l\'upload',
+      });
+      await updateMessageStatus(messageId, {
+        transcriptionStatus : 'error',
+        transcriptionError  : error,
+      }, collection);
+      await recordAudioSmsFailure(job, messageId, collection, error); // SESSION 13
+      emitTranscriptionEvent(userId, messageId, { status: 'error', error, messageId });
+      cleanupTempFile(tempFile);
+      throw new Error(error);
+    }
   }
 
   // ── Étape 3 : Info fichier ────────────────────────────────

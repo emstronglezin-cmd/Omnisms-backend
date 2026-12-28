@@ -22,6 +22,14 @@ const crypto = require('crypto');
 const { logger } = require('../middleware/logger');
 
 const TOKENS_COL = 'device_tokens';
+
+/**
+ * Canal Android 8+ des notifications de nouveaux messages. L'app Flutter
+ * crée ce canal avec un son (MainActivity) ; sans canal correspondant,
+ * Android retombe sur le canal par défaut (souvent silencieux) — jamais pire
+ * qu'avant. Surchargable via FCM_ANDROID_CHANNEL_ID (aucun secret).
+ */
+const ANDROID_CHANNEL_ID = (process.env.FCM_ANDROID_CHANNEL_ID || 'omnisms_messages').trim();
 const PLATFORMS = ['android', 'ios', 'web'];
 
 function getDb() {
@@ -154,8 +162,20 @@ async function sendPushToUser(uid, { title, body, data } = {}) {
       const resp = await messaging.sendEachForMulticast({
         ...payload,
         tokens: tokens.map((t) => t.token),
-        android: { priority: 'high' },
-        apns: { headers: { 'apns-priority': '10' } },
+        // Android 8+ : le SON dépend du canal de notification. On cible le
+        // canal créé par l'app (son activé) au lieu du canal par défaut.
+        android: {
+          priority    : 'high',
+          notification: {
+            channel_id            : ANDROID_CHANNEL_ID,
+            sound                 : 'default',
+            default_vibrate_timings: true,
+          },
+        },
+        apns: {
+          headers: { 'apns-priority': '10' },
+          payload: { aps: { sound: 'default' } },
+        },
       });
       sent = resp.successCount || 0;
       failed = resp.failureCount || 0;
@@ -164,7 +184,25 @@ async function sendPushToUser(uid, { title, body, data } = {}) {
       });
     } else {
       for (const t of tokens) {
-        try { await messaging.send({ ...payload, token: t.token }); sent++; }
+        try {
+          await messaging.send({
+            ...payload,
+            token: t.token,
+            android: {
+              priority    : 'high',
+              notification: {
+                channel_id            : ANDROID_CHANNEL_ID,
+                sound                 : 'default',
+                default_vibrate_timings: true,
+              },
+            },
+            apns: {
+              headers: { 'apns-priority': '10' },
+              payload: { aps: { sound: 'default' } },
+            },
+          });
+          sent++;
+        }
         catch (e) { failed++; if (isInvalidTokenError(e)) invalid.push(t); }
       }
     }
