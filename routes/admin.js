@@ -749,6 +749,202 @@ router.get('/subscriptions', async (req, res) => {
   }
 });
 
+/* ============================================================
+   ÉTAT DE SERVICE : MAINTENANCE + ANNONCES + AUDIT + ORGANISATIONS
+   (Spécification : Omnisms-frontend/docs/PROMPT_BACKEND_ADMIN_MAINTENANCE.md)
+   Formes de réponse : { success:true, data:{…} } ; validation → 422
+   { success:false, code:'VALIDATION' }. Chaque mutation écrit une ligne
+   d'audit, y compris les refus de validation 422.
+============================================================ */
+const serviceState = require('../services/serviceState');
+
+const adminFail = (res, err) => {
+  logAdminError('Opération état de service impossible', { error: err.message });
+  return res.status(503).json({ success: false, error: 'Service indisponible.', code: 'DB_ERROR' });
+};
+function pageParams(req) {
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(Math.max(1, parseInt(req.query.limit, 10) || 25), 100);
+  return { page, limit };
+}
+
+/* ── GET /api/admin/maintenance ───────────────────────────── */
+router.get('/maintenance', async (req, res) => {
+  try {
+    const state = await serviceState.readMaintenance(db);
+    return res.json({ success: true, data: state });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── PUT /api/admin/maintenance ───────────────────────────── */
+router.put('/maintenance', async (req, res) => {
+  const b = req.body || {};
+  const errors = [];
+  if (b.enabled !== undefined && typeof b.enabled !== 'boolean') errors.push('enabled doit être un booléen');
+  if (b.message !== undefined && (typeof b.message !== 'string' || b.message.length > 400)) errors.push('message requis (≤ 400 caractères)');
+  if (b.startsAt !== undefined && !serviceState.isValidIso(b.startsAt)) errors.push('startsAt doit être une date ISO ou null');
+  if (b.endsAt !== undefined && !serviceState.isValidIso(b.endsAt)) errors.push('endsAt doit être une date ISO ou null');
+  if (b.blockedSurfaces !== undefined && (!Array.isArray(b.blockedSurfaces) || b.blockedSurfaces.some(s => !serviceState.SURFACES.includes(s)))) errors.push('blockedSurfaces ⊆ android,ios,web');
+  if (b.startsAt && b.endsAt && Date.parse(b.endsAt) <= Date.parse(b.startsAt)) errors.push('endsAt doit être postérieur à startsAt');
+  if (errors.length) {
+    await serviceState.writeAudit(db, { action: 'maintenance.update.rejected', target: 'settings/service', payload: { errors }, actor: req.adminAuth?.uid || 'admin' });
+    return res.status(422).json({ success: false, code: 'VALIDATION', errors });
+  }
+  try {
+    const patch = {};
+    for (const k of ['enabled', 'message', 'startsAt', 'endsAt', 'blockedSurfaces']) if (b[k] !== undefined) patch[k] = b[k];
+    const state = await serviceState.writeMaintenance(db, patch, req.adminAuth?.uid || 'admin');
+    await serviceState.writeAudit(db, { action: 'maintenance.update', target: 'settings/service', payload: { enabled: state.enabled, blockedSurfaces: state.blockedSurfaces }, actor: req.adminAuth?.uid || 'admin' });
+    logAdmin('Maintenance mise à jour', { enabled: state.enabled });
+    return res.json({ success: true, data: state });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── GET /api/admin/announcements ─────────────────────────── */
+router.get('/announcements', async (req, res) => {
+  try {
+    const { page, limit } = pageParams(req);
+    const offset = (page - 1) * limit;
+    const snap = await db.collection(serviceState.ANNOUNCEMENTS_COL).orderBy('createdAt', 'desc').limit(Math.min(offset + limit, 500)).get();
+    const all = (snap.docs || []).map(d => ({ id: d.id, ...serviceState.normalizeAnnouncement(d.data()) }));
+    let total = all.length;
+    try {
+      const agg = await db.collection(serviceState.ANNOUNCEMENTS_COL).count().get();
+      const n = agg && agg.data ? (agg.data().count ?? agg.data().size) : null;
+      if (Number.isSafeInteger(n)) total = n;
+    } catch (_) { /* agrégat indisponible */ }
+    return res.json({ success: true, data: { items: all.slice(offset, offset + limit), total } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── POST /api/admin/announcements ────────────────────────── */
+router.post('/announcements', async (req, res) => {
+  const b = req.body || {};
+  const errors = [];
+  if (typeof b.title !== 'string' || !b.title.trim() || b.title.length > 120) errors.push('title requis (≤ 120 caractères)');
+  if (typeof b.message !== 'string' || !b.message.trim() || b.message.length > 500) errors.push('message requis (≤ 500 caractères)');
+  if (b.level !== undefined && !serviceState.LEVELS.includes(b.level)) errors.push('level ∈ info,warning,critical');
+  if (b.active !== undefined && typeof b.active !== 'boolean') errors.push('active doit être un booléen');
+  if (b.startsAt !== undefined && !serviceState.isValidIso(b.startsAt)) errors.push('startsAt doit être une date ISO ou null');
+  if (b.endsAt !== undefined && !serviceState.isValidIso(b.endsAt)) errors.push('endsAt doit être une date ISO ou null');
+  if (b.startsAt && b.endsAt && Date.parse(b.endsAt) <= Date.parse(b.startsAt)) errors.push('endsAt doit être postérieur à startsAt');
+  if (errors.length) {
+    await serviceState.writeAudit(db, { action: 'announcement.create.rejected', target: 'announcements', payload: { errors }, actor: req.adminAuth?.uid || 'admin' });
+    return res.status(422).json({ success: false, code: 'VALIDATION', errors });
+  }
+  try {
+    const doc = serviceState.normalizeAnnouncement({ ...b, createdAt: new Date().toISOString() });
+    const ref = await db.collection(serviceState.ANNOUNCEMENTS_COL).add(doc);
+    serviceState.invalidateCache();
+    await serviceState.writeAudit(db, { action: 'announcement.create', target: `announcements/${ref.id}`, payload: { title: doc.title.slice(0, 120), level: doc.level, active: doc.active }, actor: req.adminAuth?.uid || 'admin' });
+    logAdmin('Annonce créée', { id: ref.id, level: doc.level });
+    return res.status(201).json({ success: true, data: { id: ref.id } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── PATCH /api/admin/announcements/:id ───────────────────── */
+router.patch('/announcements/:id', async (req, res) => {
+  const id = req.params.id;
+  if (!serviceState.isSafeId(id)) return res.status(400).json({ success: false, code: 'VALIDATION', errors: ['id invalide'] });
+  const b = req.body || {};
+  const errors = [];
+  if (b.title !== undefined && (typeof b.title !== 'string' || !b.title.trim() || b.title.length > 120)) errors.push('title requis (≤ 120 caractères)');
+  if (b.message !== undefined && (typeof b.message !== 'string' || !b.message.trim() || b.message.length > 500)) errors.push('message requis (≤ 500 caractères)');
+  if (b.level !== undefined && !serviceState.LEVELS.includes(b.level)) errors.push('level ∈ info,warning,critical');
+  if (errors.length) {
+    await serviceState.writeAudit(db, { action: 'announcement.update.rejected', target: `announcements/${id}`, payload: { errors }, actor: req.adminAuth?.uid || 'admin' });
+    return res.status(422).json({ success: false, code: 'VALIDATION', errors });
+  }
+  try {
+    const ref = db.collection(serviceState.ANNOUNCEMENTS_COL).doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return res.status(404).json({ success: false, code: 'NOT_FOUND' });
+    const patch = serviceState.normalizeAnnouncement({ ...snap.data(), ...b, createdAt: snap.data()?.createdAt });
+    await ref.set(patch, { merge: true });
+    serviceState.invalidateCache();
+    await serviceState.writeAudit(db, { action: 'announcement.update', target: `announcements/${id}`, payload: { fields: Object.keys(b).slice(0, 10) }, actor: req.adminAuth?.uid || 'admin' });
+    return res.json({ success: true, data: { id, ...patch } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── DELETE /api/admin/announcements/:id ──────────────────── */
+router.delete('/announcements/:id', async (req, res) => {
+  const id = req.params.id;
+  if (!serviceState.isSafeId(id)) return res.status(400).json({ success: false, code: 'VALIDATION', errors: ['id invalide'] });
+  try {
+    const ref = db.collection(serviceState.ANNOUNCEMENTS_COL).doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return res.status(404).json({ success: false, code: 'NOT_FOUND' });
+    await ref.delete();
+    serviceState.invalidateCache();
+    await serviceState.writeAudit(db, { action: 'announcement.delete', target: `announcements/${id}`, payload: { title: String(snap.data()?.title || '').slice(0, 120) }, actor: req.adminAuth?.uid || 'admin' });
+    return res.json({ success: true, data: { id, deleted: true } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── GET /api/admin/audit ─────────────────────────────────── */
+router.get('/audit', async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(Math.max(1, parseInt(req.query.limit, 10) || 50), 100);
+    const { items, total } = await serviceState.listAudit(db, { page, limit });
+    return res.json({ success: true, data: { items, total } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── GET /api/admin/organizations ─────────────────────────── */
+router.get('/organizations', async (req, res) => {
+  try {
+    const { page, limit } = pageParams(req);
+    const search = String(req.query.search || '').trim().toLowerCase();
+    const snap = await db.collection('organizations').limit(500).get();
+    let rows = (snap.docs || []).map(d => ({ id: d.id, name: String(d.data()?.name || ''), createdAt: d.data()?.createdAt || null, disabled: d.data()?.disabled === true, ownerId: d.data()?.ownerUid || null }));
+    if (search) rows = rows.filter(o => o.name.toLowerCase().includes(search));
+    rows.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const total = rows.length;
+    const pageRows = rows.slice((page - 1) * limit, (page - 1) * limit + limit);
+    const items = [];
+    for (const o of pageRows) {
+      let memberCount = null;
+      try {
+        const agg = await db.collection('organizations').doc(o.id).collection('members').count().get();
+        const n = agg && agg.data ? (agg.data().count ?? agg.data().size) : null;
+        if (Number.isSafeInteger(n)) memberCount = n;
+      } catch (_) { /* agrégat indisponible */ }
+      items.push({ id: o.id, name: o.name, createdAt: o.createdAt, disabled: o.disabled, memberCount, ownerId: o.ownerId });
+    }
+    return res.json({ success: true, data: { items, total } });
+  } catch (err) { return adminFail(res, err); }
+});
+
+/* ── PATCH /api/admin/organizations/:id ───────────────────── */
+router.patch('/organizations/:id', async (req, res) => {
+  const id = req.params.id;
+  if (!serviceState.isSafeId(id)) return res.status(400).json({ success: false, code: 'VALIDATION', errors: ['id invalide'] });
+  const b = req.body || {};
+  const action = b.action;
+  const errors = [];
+  if (!['disable', 'enable', 'rename'].includes(action)) errors.push('action ∈ disable,enable,rename');
+  if (action === 'rename' && (typeof b.name !== 'string' || !b.name.trim() || b.name.length > 200)) errors.push('name requis (≤ 200 caractères)');
+  if (errors.length) {
+    await serviceState.writeAudit(db, { action: 'organization.update.rejected', target: `organizations/${id}`, payload: { errors }, actor: req.adminAuth?.uid || 'admin' });
+    return res.status(422).json({ success: false, code: 'VALIDATION', errors });
+  }
+  try {
+    const ref = db.collection('organizations').doc(id);
+    const snap = await ref.get();
+    if (!snap.exists) return res.status(404).json({ success: false, code: 'NOT_FOUND' });
+    const patch = action === 'disable' ? { disabled: true }
+      : action === 'enable' ? { disabled: false }
+      : { name: b.name.trim() };
+    patch.updatedAt = new Date().toISOString();
+    await ref.set(patch, { merge: true });
+    await serviceState.writeAudit(db, { action: `organization.${action}`, target: `organizations/${id}`, payload: { name: String(snap.data()?.name || '').slice(0, 200) }, actor: req.adminAuth?.uid || 'admin' });
+    logAdmin(`Organisation ${action}`, { id });
+    return res.json({ success: true, data: { id, ...patch } });
+  } catch (err) { return adminFail(res, err); }
+});
+
 /* Explicit 404 for unknown admin routes (JSON, jamais de HTML) */
 router.use((req, res) => {
   res.status(404).json({

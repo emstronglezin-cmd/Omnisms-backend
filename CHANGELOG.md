@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.11.0] - 2026-12-10 — Console d'administration : Maintenance, Annonces, Audit, Organisations
+
+### ✅ Added
+
+#### État de service public dans `GET /api/status` (sans authentification)
+- Nouveaux champs `maintenance` et `announcement` dans la réponse `/api/status` — les applications Flutter/Web affichent la bannière de maintenance et l'annonce active sans appel supplémentaire.
+- Champs publics uniquement : jamais `updatedBy` ni les compteurs internes. Lecture **fail-open** : si Firestore est indisponible, `/api/status` répond normalement (sans maintenance) au lieu de tomber.
+- Cache 10 s côté serveur ; invalidé à chaque mutation d'annonce (POST/PATCH/DELETE) pour une propagation immédiate.
+
+#### Routes console d'administration (spec `docs/PROMPT_BACKEND_ADMIN_MAINTENANCE.md`, aucune route existante renommée)
+- `GET/PUT /api/admin/maintenance` — drapeau `enabled`, message ≤ 400 caractères, surfaces bloquées ⊆ `android/ios/web` (vide = toutes), ou planification par fenêtre `startsAt`/`endsAt` (les deux bornes requises, calculée à la requête — une fenêtre future/passee s'active/expire automatiquement).
+- `GET/POST/PATCH/DELETE /api/admin/announcements` — titre ≤ 120, message ≤ 500, `level ∈ info/warning/critical`, fenêtre de publication optionnelle, pagination `?limit&page` (`items` + `total`). POST → 201, 404 si identifiant inconnu.
+- `GET /api/admin/audit` — journal paginé des mutations console (maintenance, annonces, organisations) **et** des refus de validation ; aucun secret ni IP en clair (filtre `SECRET_HINT` : key/secret/token/password/authorization).
+- `GET /api/admin/organizations?search&page&limit` — liste/recherche par nom, `memberCount` via agrégat Firestore, `ownerId` dérivé du champ `ownerUid`.
+- `PATCH /api/admin/organizations/:id` — `{action:"disable"|"enable"|"rename", name}` : désactiver une organisation (ses routes org répondent 403 `ORGANIZATION_DISABLED`, les conversations personnelles des membres restent fonctionnelles), réactiver, renommer (≤ 200 caractères).
+- Réponses conformes à la console : formes `{success:true,data}` ; erreurs `422 {success:false,code:"VALIDATION"}` avec détail par champ ; les refus de validation sont audités.
+
+#### Middleware organisations
+- `middleware/requireOrgRole.js` : 403 `ORGANIZATION_DISABLED` si l'organisation est désactivée (après le contrôle de rôle, avant toute lecture métier).
+
+### 🧪 Tests
+- `test/admin-console-tests.js` (9 vérifications, serveur réel + Firestore en mémoire) : status enrichi fail-open, 401 sans clé / 403 clé invalide sur toutes les méthodes, cycle maintenance complet reflété dans `/api/status`, fenêtre planifiée calculée à la requête, 422 + audit des refus, CRUD annonces (201/200/404) et annonce active dans `/api/status`, audit paginé sans secret, organisations (recherche, disable → 403 ORGANIZATION_DISABLED, enable, rename, audit), non-régression stats + health.
+- Non-régression : `npm test` (63 + 31 PASS), suites admin/paiement, gateway-pool, sim-guard, org-owner-protection, password-reset, otp-service, phone-verification — toutes vertes.
+
+### 🔒 Security
+- Toutes les nouvelles routes sont derrière `requireAdminAuth` existant (x-admin-key, comparaison timing-safe, rate limiter 120 req/5 min, 401/403 inchangés) — aucune clé ni donnée sensible dans le journal d'audit.
+
 ## [4.10.0] - 2026-12-10 — Anti-blocage SIM (simGuard + pool multi-SIM)
 
 ### ✅ Added

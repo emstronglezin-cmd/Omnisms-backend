@@ -398,7 +398,7 @@ loadOptional('./routes/subscriptions', '/subscriptions');
 loadOptional('./routes/sms.hybrid',    '/sms/hybrid');
 
 /* ── API status ──────────────────────────────────────────── */
-app.get('/api/status', (_req, res) => {
+app.get('/api/status', async (_req, res) => {
   const lpOk      = checkLeekPay();
   const smsOk = checkSmsProvider();
 
@@ -419,6 +419,13 @@ app.get('/api/status', (_req, res) => {
       campaignSend: String(process.env.ORG_CAMPAIGN_SEND_ENABLED || '').trim().toLowerCase() === 'true' ? 'ENABLED' : 'DISABLED',
       campaignWorker: orgCampaignWorker ? 'ACTIVE' : 'off',
     },
+    /* État de service public (maintenance + annonce) — additif, fail-open.
+       Consommé par l'app Flutter (service_status_service.dart) et la PWA
+       (public/maintenance.js). Aucun compteur ni secret ici. */
+    ...(await Promise.resolve(require('./services/serviceState').publicServiceState().catch(() => ({
+      maintenance: { enabled: false, message: '', startsAt: null, endsAt: null, blockedSurfaces: [], updatedAt: null },
+      announcement: { id: null, title: '', message: '', level: 'info', active: false },
+    })))),
     queue,
     time     : new Date().toISOString(),
   });
