@@ -63,7 +63,9 @@ require.cache[require.resolve(path.join(ROOT, 'services', 'transcriptionService.
   id: 'ts', filename: 'ts', loaded: true,
   exports: {
     transcribe: async ({ audioPath }) => {
-      transcribeCalls.push({ audioPath, size: fs.statSync(audioPath).size });
+      const content = fs.readFileSync(audioPath, 'utf8');
+      transcribeCalls.push({ audioPath, size: content.length });
+      if (content.includes('MAKE-GROQ-FAIL')) throw new Error('Groq 503 — service indisponible (mock)');
       return { text: 'Bonjour, ceci est un test vocal.', language: 'fr', duration: 1.5, method: 'groq-mock', segments: [] };
     },
   },
@@ -77,13 +79,22 @@ require.cache[require.resolve(path.join(ROOT, 'services', 'queueService.js'))] =
 };
 
 /* ── Audio→SMS : secours muets ─────────────────────────────────────────────── */
+const audioSmsResumeCalls = [];   // SMS de secours V3.2 (destinataire OmniSMS offline armé)
+const audioSmsContinueCalls = []; // reprise externe (messageRouter)
+const audioSmsFailCalls = [];     // échecs enregistrés (jamais de SMS vide)
 require.cache[require.resolve(path.join(ROOT, 'services', 'messageRouter.js'))] = {
   id: 'mr', filename: 'mr', loaded: true,
-  exports: { continueAudioSmsAfterTranscription: async () => ({ action: 'skipped' }), markAudioSmsTranscriptionFailed: async () => ({ action: 'skipped' }) },
+  exports: {
+    continueAudioSmsAfterTranscription: async (a) => { audioSmsContinueCalls.push(a); return { action: 'skipped' }; },
+    markAudioSmsTranscriptionFailed: async (a) => { audioSmsFailCalls.push(a); return { action: 'recorded' }; },
+  },
 };
 require.cache[require.resolve(path.join(ROOT, 'services', 'smsFallback.js'))] = {
   id: 'sf', filename: 'sf', loaded: true,
-  exports: { resumeAfterTranscription: async () => ({ action: 'skipped' }), armAudioFallback: async () => ({ status: 'skipped' }) },
+  exports: {
+    resumeAfterTranscription: async (a) => { audioSmsResumeCalls.push(a); return { action: 'skipped' }; },
+    armAudioFallback: async () => ({ status: 'skipped' }),
+  },
 };
 
 /* ── Chargement du worker (après les mocks) ───────────────────────────────── */
@@ -94,9 +105,9 @@ assert.ok(capturedProcessor, 'processor de transcription capturé');
 
 /* ── Utilitaires ──────────────────────────────────────────────────────────── */
 const TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-transc-'));
-function makeJob(messageId, { withFile = false, b64 } = {}) {
+function makeJob(messageId, { withFile = false, b64, fileContent = 'WAV-DATA-EXISTANT' } = {}) {
   const audioPath = path.join(TMPDIR, `tmp_auto_${messageId}_123.wav`);
-  if (withFile) fs.writeFileSync(audioPath, Buffer.from('WAV-DATA-EXISTANT', 'utf8'));
+  if (withFile) fs.writeFileSync(audioPath, Buffer.from(fileContent, 'utf8'));
   if (b64) store.set(`messages/${messageId}`, { type: 'audio', audioUrl: `data:audio/wav;base64,${b64}` });
   return {
     id: `job-${messageId}`,
@@ -158,9 +169,36 @@ function makeJob(messageId, { withFile = false, b64 } = {}) {
     assert.equal(transcribeCalls.length, before + 1, 'appel du moteur avec le fichier original');
   });
 
+  /* 5. Chaîne audio→SMS : transcription réussie → TEXTE transmis au secours SMS */
+  await run('transcription réussie → texte transmis au système SMS', async () => {
+    const b64 = Buffer.from('AUDIO-VERS-SMS', 'utf8').toString('base64');
+    const before = audioSmsResumeCalls.length;
+    await capturedProcessor(makeJob('m-smsok', { b64 }));
+    const doc = store.get('messages/m-smsok');
+    assert.equal(doc.transcriptionStatus, 'done');
+    assert.equal(audioSmsResumeCalls.length, before + 1, 'secours SMS appelé après transcription');
+    assert.equal(audioSmsResumeCalls[before].messageId, 'm-smsok');
+    assert.equal(audioSmsResumeCalls[before].transcription, 'Bonjour, ceci est un test vocal.', 'le TEXTE est transmis (pas l\'audio)');
+  });
+
+  /* 6. Échec fournisseur → SMS de secours enregistré comme échec, AUCUN SMS */
+  await run('échec Groq → échec SMS propre, aucun SMS vide', async () => {
+    const beforeFail = audioSmsFailCalls.length;
+    const beforeResume = audioSmsResumeCalls.length;
+    await assert.rejects(
+      () => capturedProcessor(makeJob('m-groqfail', { withFile: true, fileContent: 'MAKE-GROQ-FAIL' })),
+      /Groq 503/,
+      'le processor rejette (BullMQ gérera le retry)'
+    );
+    const doc = store.get('messages/m-groqfail');
+    assert.equal(doc.transcriptionStatus, 'error', 'statut erreur explicite');
+    assert.equal(audioSmsFailCalls.length, beforeFail + 1, 'échec enregistré côté SMS');
+    assert.equal(audioSmsResumeCalls.length, beforeResume, 'AUCUNE reprise SMS (pas de texte vide)');
+  });
+
   /* Nettoyage */
   try { fs.rmSync(TMPDIR, { recursive: true, force: true }); } catch (_) {}
 
-  console.log(`\nTranscription fallback : ${4 - failed}/4 PASS`);
+  console.log(`\nTranscription fallback : ${6 - failed}/6 PASS`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error('FATAL', e); process.exit(1); });

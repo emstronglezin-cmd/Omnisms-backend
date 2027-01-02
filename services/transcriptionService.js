@@ -58,6 +58,25 @@ function isGroqConfigured() {
  * Transcription via Groq Whisper API.
  * Envoie le fichier audio en multipart/form-data.
  */
+/* ── Détection du conteneur audio par magic bytes ───────────
+   Les payloads Flutter envoient parfois data:application/octet-stream → le
+   nom du fichier temporaire porte une extension invalide
+   (.applicationoctetstream). L'API Whisper/Groq valide le nom/MIME du fichier :
+   on SNIFFE le contenu réel (les premiers octets) pour nommer le fichier
+   correctement, quelle que soit l'extension d'origine. */
+function detectAudioExt(buf) {
+  if (!buf || buf.length < 12) return null;
+  const ascii = buf.slice(0, 16).toString('latin1');
+  if (ascii.startsWith('OggS')) return 'ogg';
+  if (ascii.startsWith('RIFF') && buf.slice(8, 12).toString('latin1') === 'WAVE') return 'wav';
+  if (ascii.startsWith('ID3') || (buf[0] === 0xFF && (buf[1] & 0xE0) === 0xE0)) return 'mp3';
+  if (ascii.slice(4, 8) === 'ftyp') return 'm4a';
+  if (ascii.startsWith('\x1A\x45\xDF\xA3')) return 'webm';
+  if (ascii.startsWith('fLaC')) return 'flac';
+  if (ascii.startsWith('#!AMR')) return 'amr';
+  return null;
+}
+
 async function transcribeViaGroq(options) {
   const {
     audioPath,
@@ -92,7 +111,16 @@ async function transcribeViaGroq(options) {
     '.flac': 'audio/flac',
     '.mpga': 'audio/mpeg',
   };
-  const mimeType = mimeMap[ext] || 'audio/mpeg';
+  // Extension invalide/masquée (ex. .applicationoctetstream) → sniffing du
+  // conteneur réel ; en dernier recours le nom est normalisé en audio.webm :
+  // l'API décode d'après le contenu, mais un nom/MIME reconnu évite les rejets.
+  let sniffed = null;
+  let outFilename = filename;
+  if (!mimeMap[ext]) {
+    sniffed = detectAudioExt(fileBuffer.subarray(0, 16)) || 'webm';
+    outFilename = `audio.${sniffed}`;
+  }
+  const mimeType = sniffed ? (mimeMap['.' + sniffed] || 'audio/webm') : (mimeMap[ext] || 'audio/mpeg');
 
   // Construire le body multipart
   const parts = [];
@@ -100,7 +128,7 @@ async function transcribeViaGroq(options) {
   // Champ file
   parts.push(
     `--${boundary}\r\n` +
-    `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
+    `Content-Disposition: form-data; name="file"; filename="${outFilename}"\r\n` +
     `Content-Type: ${mimeType}\r\n\r\n`
   );
   // Champ model
@@ -128,7 +156,8 @@ async function transcribeViaGroq(options) {
 
   const groqStart = Date.now();
   logger.info('[Transcription] Groq request started', {
-    filename, fileSizeKB: Math.round(fileBuffer.length / 1024),
+    filename: outFilename, originalFilename: filename,
+    sniffedExt: sniffed || null, fileSizeKB: Math.round(fileBuffer.length / 1024),
     mimeType, model, language, bodyBytes: bodyBuffer.length,
   });
 
@@ -484,6 +513,7 @@ async function getTranscriptionStatus() {
 
 module.exports = {
   transcribe,
+  detectAudioExt,
   getTranscriptionStatus,
   isGroqConfigured,
   isWhisperServiceAvailable,

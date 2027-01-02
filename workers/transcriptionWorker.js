@@ -382,6 +382,25 @@ async function sweepOrphanTranscriptions() {
     const created = Date.parse(d.createdAt || '') || 0;
     if (!created || created > cutoff) continue;                      // trop récent
     try {
+      // FIX « tâches bloquées » : audio stocké sur le disque éphémère qui a
+      // disparu (redéploiement) → statut d'erreur explicite, pas de 'pending'
+      // éternel. Les data URI restent récupérables par le worker (base64).
+      const url = String(d.audioUrl || '');
+      if (!url.startsWith('data:')) {
+        const fsSweep = require('fs');
+        const pathSweep = require('path');
+        const p = url.startsWith('/')
+          ? pathSweep.join(__dirname, '..', url)
+          : pathSweep.join(__dirname, '..', url.replace(/^\/?uploads\//, 'uploads/'));
+        if (!fsSweep.existsSync(p)) {
+          await updateMessageStatus(doc.id, {
+            transcriptionStatus: 'error',
+            transcriptionError: 'Fichier audio source introuvable (stockage éphémère).',
+          }, 'messages').catch(() => {});
+          logger.warn('[TranscriptionWorker] Sweep — fichier source absent → error', { messageId: doc.id });
+          continue;
+        }
+      }
       const fb = require('../services/smsFallback');
       const out = await fb.armAudioFallback({
         recipientUid : d.receiverId || d.userId || null,

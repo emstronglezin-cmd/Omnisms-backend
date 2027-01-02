@@ -40,20 +40,132 @@ router.get('/', async (req, res) => {
   try {
     const n = Number(req.query.limit || 50);
     if (!Number.isInteger(n) || n < 1 || n > 100) return res.status(400).json({code:'INVALID_INPUT',message:'Limite invalide.'});
-    let query = db.collectionGroup('members').where('uid','==',req.user.uid).orderBy('orgId').limit(n + 1);
-    if (req.query.cursor) query = query.startAfter(String(req.query.cursor));
-    const snap = await query.get();
-    const rows = snap.docs.slice(0,n);
-    const docs = await Promise.all(rows.map(m => m.ref.parent.parent.get()));
-    const items = docs.filter(d => d.exists).map(d => ({id:d.id,...d.data()}));
-    const last = rows.length ? rows[rows.length-1].data().orgId : null;
-    return res.json({items,nextCursor:snap.docs.length > n ? last : null});
+    // FIX « organisations disparues » : l'ancienne requête combinait
+    // collectionGroup('members') + where('uid') + orderBy('orgId') → index
+    // composite COLLECTION_GROUP requis. Si cet index n'est pas déployé dans
+    // le projet Firebase, la liste échouait (503) ALORS QUE la création
+    // marchait : l'app affichait l'org depuis son état local puis, après
+    // relance, une liste vide. On interroge désormais SANS orderBy ni curseur
+    // (aucun index composite requis — une simple égalité + limit), puis on
+    // trie en mémoire. Le fichier firestore.indexes.json reste présent pour
+    // les autres usages mais la route n'en dépend plus.
+    const snap = await db.collectionGroup('members').where('uid','==',req.user.uid).limit(100).get();
+    const orgIds = [...new Set((snap.docs || []).map(m => m.data().orgId).filter(Boolean))];
+    const docs = await Promise.all(orgIds.map(id => db.collection('organizations').doc(String(id)).get()));
+    const items = docs.filter(d => d.exists)
+      .map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .slice(0, n);
+    return res.json({items, nextCursor: null});
   } catch (err) { return fail(res, err); }
 });
 
 router.get('/:orgId', requireOrgRole(['sender']), (req, res) => {
   const { role, ...org } = req.org;
   return res.json(org);
+});
+
+/* ── Liste des membres ───────────────────────────────────────
+   GET /:orgId/members — tout membre (sender+) peut consulter la liste.
+   Le téléphone est masqué (PII) : seule la fin du numéro est visible. */
+router.get('/:orgId/members', requireOrgRole(['sender']), async (req, res) => {
+  try {
+    const snap = await req.orgRef.collection('members').orderBy('joinedAt').limit(200).get();
+    const items = (snap.docs || []).map(d => {
+      const m = d.data() || {};
+      const phone = typeof m.phoneE164 === 'string' ? m.phoneE164 : null;
+      return {
+        uid      : m.uid || d.id,
+        role     : m.role || null,
+        joinedAt : m.joinedAt || null,
+        phoneMask: phone ? phone.slice(0, Math.max(4, phone.length - 4)).replace(/\d/g, '*') + phone.slice(-4) : null,
+      };
+    });
+    return res.json({ items, total: items.length });
+  } catch (err) { return fail(res, err); }
+});
+
+/* ── Message à l'organisation ────────────────────────────────
+   POST /:orgId/messages {content} — un membre (sender+) écrit UNE fois,
+   tous les AUTRES membres reçoivent une copie :
+   - membre online (présence Redis + socket) → statut 'sent' + émission Socket.IO
+     immédiate dans sa conversation avec l'expéditeur ;
+   - membre offline → statut 'pending' (livré par deliverPendingMessages à la
+     reconnexion) + notification push FCM audible.
+   Aucun doublon : ids de documents déterministes (org-<msgId>-<uid>).
+   Identité conservée : senderId/senderName dans chaque copie.
+   Non public : seuls les membres de l'org reçoivent une copie — la route est
+   réservée aux membres (requireOrgRole) et ne s'appuie sur aucune lecture
+   publique. L'original est conservé dans organizations/{id}/messages. */
+router.post('/:orgId/messages', requireOrgRole(['sender']), [
+  body('content').isString().trim().isLength({ min: 1, max: 2000 }),
+], validate, async (req, res) => {
+  try {
+    const content = req.body.content.trim();
+    const now = new Date().toISOString();
+    const senderUid = req.user.uid;
+    const senderName = req.user.name || req.org.name || null;
+
+    // Source de vérité : le message org lui-même (audit + déduplication).
+    const orgMsgRef = req.orgRef.collection('messages').doc();
+    const orgMsgId = orgMsgRef.id;
+    await orgMsgRef.set({
+      senderUid, senderName, orgId: req.org.id,
+      content, type: 'text', createdAt: now,
+    });
+
+    const socketSvc = require('../services/socketService');
+    const pushService = require('../services/pushService');
+
+    const membersSnap = await req.orgRef.collection('members').limit(200).get();
+    const memberUids = (membersSnap.docs || [])
+      .map(d => (d.data() || {}).uid || d.id)
+      .filter(uid => uid && uid !== senderUid);
+
+    const delivered = [];
+    for (const uid of memberUids) {
+      // ID déterministe → une reprise/relance ne peut pas créer de doublon.
+      const docId = `org-${orgMsgId}-${String(uid).replace(/[^a-zA-Z0-9_-]/g, '')}`;
+      try {
+        let online = false;
+        try { online = await socketSvc.isUserOnline(uid) === true; } catch (_) {}
+        const copy = {
+          senderId       : senderUid,
+          senderName,
+          receiverId     : uid,
+          orgId          : req.org.id,
+          orgMessageId   : orgMsgId,
+          conversationId : [senderUid, uid].sort().join('-'),
+          content, type: 'text', channel: 'app',
+          status         : online ? 'sent' : 'pending',
+          reactions      : [],
+          createdAt      : now, updatedAt: now,
+        };
+        await db.collection('messages').doc(docId).set(copy);
+        if (online) {
+          try { socketSvc.emitToUser(uid, 'message:receive', { ...copy, id: docId }); } catch (_) {}
+        } else {
+          try {
+            pushService.sendPushToUser(uid, {
+              title: 'OmniSMS',
+              body : `${senderName || 'Nouveau message'} · ${req.org.name}: ${content.slice(0, 100)}`,
+              data : { type: 'new_message', messageId: docId, conversationId: copy.conversationId, senderId: senderUid, orgId: req.org.id, channel: 'app' },
+            }).catch(() => {});
+          } catch (_) {}
+        }
+        delivered.push({ uid, status: online ? 'sent' : 'pending' });
+      } catch (memberErr) {
+        // Un destinataire indisponible n'empêche jamais la diffusion aux autres.
+        logger.warn('[Org] Copie membre impossible', { orgId: req.org.id, orgMsgId, uid, error: memberErr.message });
+        delivered.push({ uid, status: 'failed', error: memberErr.message });
+      }
+    }
+    const sent = delivered.filter(d => d.status === 'sent').length;
+    const pending = delivered.filter(d => d.status === 'pending').length;
+    const failed = delivered.filter(d => d.status === 'failed').length;
+    logger.info('[Org] Message diffusé aux membres', { orgId: req.org.id, orgMsgId, senderUid, sent, pending, failed });
+    return res.status(201).json({ orgMessageId: orgMsgId, recipients: delivered, sent, pending, failed });
+  } catch (err) { return fail(res, err); }
 });
 router.patch('/:orgId', requireOrgRole(['admin']), [body('name').optional().isString().trim().isLength({min:1,max:200}), body('type').optional().isIn(types), ...settingsValidation], validate, async (req, res) => {
   try {

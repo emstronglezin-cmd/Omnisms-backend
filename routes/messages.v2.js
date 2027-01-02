@@ -635,6 +635,20 @@ router.post(
                 collection: 'messages',
               });
               logger.info('[Messages] Transcription job lancé auto (disk file)', { msgId: docId });
+            } else {
+              // FIX « tâches bloquées » : fichier source absent au moment de la
+              // mise en file (disque éphémère vidé entre l'upload et l'envoi)
+              // → état d'erreur explicite au lieu d'un 'pending' éternel.
+              logger.warn('[Messages] Transcription impossible — fichier source absent', { msgId: docId, fname });
+              try {
+                if (docId && db) {
+                  await db.collection('messages').doc(String(docId)).set({
+                    transcriptionStatus: 'error',
+                    transcriptionError: 'Fichier audio source introuvable sur le serveur (stockage éphémère).',
+                    updatedAt: now,
+                  }, { merge: true });
+                }
+              } catch (_) {}
             }
           }
         } catch (transcErr) {

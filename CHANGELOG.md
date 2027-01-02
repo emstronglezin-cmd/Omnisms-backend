@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [4.12.0] - 2026-12-28 — Organisations : liste fiabilisée, membres, messages aux membres + transcription fiabilisée
+
+### 🛠 Fixed
+
+#### « Organisations disparues » (`routes/orgs.js`)
+- **Cause** : `GET /api/orgs` combinait `collectionGroup('members')` + `where('uid')` + `orderBy('orgId')` → **index composite Firestore requis**. Si cet index n'est pas déployé dans le projet Firebase, la liste échouait (503) alors que la création marchait : l'app affichait l'org depuis son état local puis une liste vide après relance.
+- **Correctif** : requête sans `orderBy` ni curseur (aucun index composite requis) + tri en mémoire. Fonctionne que l'index soit déployé ou non. (`firestore.indexes.json` reste recommandé pour les campagnes/crédits.)
+
+#### Transcription audio : conteneur sniffé + plus de tâches bloquées
+- **Mauvais format MIME (réel)** : payload Flutter `data:application/octet-stream` → fichier `.applicationoctetstream` envoyé à Groq avec MIME générique. Le service **sniffe désormais les magic bytes** (EBML→webm, ftyp→m4a, OggS→ogg, RIFF→wav, ID3→mp3, fLaC, AMR) et envoie à Groq le vrai nom/MIME (`detectAudioExt` + log `sniffedExt`).
+- **Tâches bloquées en `pending`** : vocal à fichier disque (`/uploads/audio/…`) disparu au moment de la mise en file ou dans le sweep des orphelines → `transcriptionStatus:'error'` explicite au lieu d'un `pending` éternel.
+- Chaîne audio→SMS **testée** : transcription réussie → texte transmis au secours SMS ; échec Groq → échec propre, jamais de SMS vide (gardes `skipped_empty_transcription` / `markAudioSmsTranscriptionFailed`).
+
+### ✅ Added
+
+#### Membres d'organisation
+- **`GET /api/orgs/:orgId/members`** (sender+) : liste (`uid`, `role`, `joinedAt`, téléphone **masqué**) — l'invita­tion/retrait/transfert existants sont inchangés.
+
+#### Message à une organisation
+- **`POST /api/orgs/:orgId/messages` {content ≤ 2000}** (sender+) : un membre écrit une fois, **tous les autres membres** reçoivent une copie personnelle de l'expéditeur :
+  - online (présence Redis) → `sent` + Socket.IO immédiat ;
+  - offline → `pending` (livré à la reconnexion par deliverPendingMessages) + **push FCM audible** ;
+  - IDs de documents déterministes (`org-<msgId>-<uid>`) → **zéro doublon** ; identité expéditeur conservée ; original conservé dans `organizations/{id}/messages` ; **non public** (membres uniquement, testé).
+
+### 🧪 Tests
+- `test/org-system-tests.js` (NOUVEAU, 9 vérifications, serveur réel + Firestore mémoire avec collectionGroup) : persistance, reconnexion, autorisations, membres, invitations/doublons/retraits, diffusion online/offline sans doublon, étranger ne reçoit rien.
+- `test/transcription-fallback-tests.js` : +2 cas (texte transmis au SMS ; échec Groq → aucun SMS).
+- `test/audio-sniff-tests.js` (NOUVEAU, 3 vérifications) : magic bytes + multipart Groq intercepté (zéro réseau).
+- Non-régression verte : org-owner-protection, admin-console, push-sound, offline-sms, gateway-pool, sim-guard, admin-payment (63), google-oauth (31), `npm test`.
+
 ## [4.11.1] - 2026-12-28 — Correction ciblée : transcription résiliente + notifications audibles
 
 ### 🛠 Fixed
